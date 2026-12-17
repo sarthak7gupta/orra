@@ -6,9 +6,12 @@ import SwiftUI
 private final class OrraAppDelegate: NSObject, NSApplicationDelegate {
     var openWindow: OpenWindowAction?
     var onDashboardClosed: (() -> Void)?
+    var controller: AppController?
     private var closeObserver: NSObjectProtocol?
+    private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusItem()
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: nil,
@@ -19,6 +22,95 @@ private final class OrraAppDelegate: NSObject, NSApplicationDelegate {
                 self?.handleWindowWillClose(window)
             }
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        LlamaServerClient.shutdownSync()
+    }
+
+    func updateStatusIcon(isRecording: Bool) {
+        let symbol = isRecording ? "waveform.circle.fill" : "waveform"
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Orra")
+        image?.isTemplate = true
+        statusItem?.button?.image = image
+    }
+
+    private func setupStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Orra")
+            image?.isTemplate = true
+            button.image = image
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        self.statusItem = item
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            showContextMenu(from: sender)
+        } else {
+            if let openWindow {
+                showSettings(using: openWindow)
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    private func showContextMenu(from button: NSStatusBarButton) {
+        let menu = NSMenu()
+        if let controller {
+            let status = NSMenuItem(title: "Orra — \(controller.statusText)", action: nil, keyEquivalent: "")
+            status.isEnabled = false
+            menu.addItem(status)
+            menu.addItem(.separator())
+
+            let toggleTitle = controller.isRecording ? "Stop Dictation" : "Start Dictation"
+            let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleDictationAction), keyEquivalent: "")
+            toggleItem.target = self
+            menu.addItem(toggleItem)
+
+            if controller.isRecording || controller.isProcessing {
+                let cancelItem = NSMenuItem(title: "Cancel", action: #selector(cancelDictationAction), keyEquivalent: "")
+                cancelItem.target = self
+                menu.addItem(cancelItem)
+            }
+            menu.addItem(.separator())
+        }
+
+        let openItem = NSMenuItem(title: "Open Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let quitItem = NSMenuItem(title: "Quit Orra", action: #selector(quitAction), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem?.menu = menu
+        button.performClick(nil)
+        statusItem?.menu = nil
+    }
+
+    @objc private func toggleDictationAction() {
+        controller?.toggleManualRecording()
+    }
+
+    @objc private func cancelDictationAction() {
+        controller?.cancelEverything()
+    }
+
+    @objc private func openSettingsAction() {
+        if let openWindow {
+            showSettings(using: openWindow)
+        }
+    }
+
+    @objc private func quitAction() {
+        NSApp.terminate(nil)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -91,14 +183,19 @@ struct OrraApp: App {
             DashboardView(controller: controller)
                 .frame(minWidth: 740, minHeight: 500)
                 .onAppear {
+                    delegate.controller = controller
                     delegate.openWindow = openWindow
                     delegate.onDashboardClosed = { [controller] in
                         controller.permissionPanel.dismiss()
                     }
+                    delegate.updateStatusIcon(isRecording: controller.isRecording)
                     if NSApp.activationPolicy() != .regular {
                         NSApp.setActivationPolicy(.regular)
                     }
                     NSApp.activate(ignoringOtherApps: true)
+                }
+                .onChange(of: controller.isRecording) { _, recording in
+                    delegate.updateStatusIcon(isRecording: recording)
                 }
         }
         .defaultSize(width: 820, height: 560)
@@ -110,72 +207,5 @@ struct OrraApp: App {
                 .keyboardShortcut("w", modifiers: .command)
             }
         }
-
-        MenuBarExtra {
-            MenuBarContent(controller: controller, onOpenSettings: {
-                delegate.showSettings(using: openWindow)
-            })
-        } label: {
-            Image(systemName: controller.isRecording ? "waveform.circle.fill" : "waveform")
-        }
-    }
-}
-
-private struct MenuBarContent: View {
-    @Bindable var controller: AppController
-    let onOpenSettings: () -> Void
-
-    var body: some View {
-        Text("Orra — \(controller.statusText)")
-            .font(.headline)
-
-        ForEach(controller.setupIssues, id: \.self) { issue in
-            Text(issue)
-        }
-
-        if let error = controller.lastError {
-            Text(error)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-
-        Divider()
-
-        Button(controller.isRecording ? "Stop Dictation" : "Start Dictation") {
-            controller.toggleManualRecording()
-        }
-
-        if controller.isRecording || controller.isProcessing {
-            Button("Cancel") {
-                controller.cancelEverything()
-            }
-        }
-
-        Menu("Style: \(controller.settings.style.displayName)") {
-            ForEach(DictationStyle.allCases) { style in
-                Button {
-                    controller.settings.style = style
-                    controller.persistSettings()
-                } label: {
-                    if controller.settings.style == style {
-                        Label(style.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(style.displayName)
-                    }
-                }
-            }
-        }
-
-        Divider()
-
-        Button("Open Settings") {
-            onOpenSettings()
-        }
-        .keyboardShortcut(",", modifiers: .command)
-
-        Button("Quit Orra") {
-            NSApp.terminate(nil)
-        }
-        .keyboardShortcut("q", modifiers: .command)
     }
 }

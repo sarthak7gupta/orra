@@ -7,13 +7,14 @@ import SwiftUI
 public final class GhostSuggestionModel {
     public var text: String = ""
     public var acceptBadge: String = "⇥"
+    public var acceptLabel: String = "TAB"
+    public var fontSize: CGFloat = 14.5
     public var isVisible: Bool = false
     public var isInlineAtCaret: Bool = false
 }
 
-/// Non-activating floating NSPanel that displays context-aware ghost completion text
-/// positioned cleanly below the active caret line (or anchored to the focused text field
-/// when `AXBoundsForRange` is unavailable in Electron/web apps).
+/// Non-activating floating NSPanel that renders Cotabby-style inline ghost text directly at
+/// the caret baseline, paired with a compact `⇥ | TAB` indicator pill tucked beneath the caret.
 @MainActor
 public final class GhostSuggestionController {
     private var panel: NSPanel?
@@ -27,20 +28,39 @@ public final class GhostSuggestionController {
         caretRectAX: CGRect?,
         fieldRectAX: CGRect?
     ) {
+        let isInline = caretRectAX != nil
+        // Derive font size from the editor's actual caret height so ghost text matches the line seamlessly.
+        let derivedFontSize: CGFloat
+        if let caret = caretRectAX, caret.height >= 12, caret.height <= 32 {
+            derivedFontSize = min(18, max(13, round(caret.height * 0.74 * 2) / 2))
+        } else {
+            derivedFontSize = 14.5
+        }
+
         model.text = suggestion
         model.acceptBadge = acceptKey.badgeSymbol
+        model.acceptLabel = switch acceptKey {
+        case .tab: "TAB"
+        case .rightArrow: "→"
+        case .optionTab: "⌥TAB"
+        }
+        model.fontSize = derivedFontSize
         model.isVisible = true
-        model.isInlineAtCaret = caretRectAX != nil
+        model.isInlineAtCaret = isInline
 
         let panel = ensurePanel()
-        let font = NSFont.systemFont(ofSize: 13.5)
+        let font = NSFont.systemFont(ofSize: derivedFontSize)
         let measured = (suggestion as NSString).size(withAttributes: [.font: font]).width
-        let estimatedWidth = min(440, max(96, ceil(measured) + 46))
-        let height: CGFloat = caretRectAX != nil ? 24 : 30
+        let lineHeight = ceil(font.ascender - font.descender + font.leading)
+        let badgeRowHeight: CGFloat = isInline ? 22 : 0
+        let estimatedWidth = min(480, max(96, ceil(measured) + (isInline ? 16 : 64)))
+        let height: CGFloat = isInline ? (lineHeight + 3 + badgeRowHeight) : 30
         panel.setContentSize(NSSize(width: estimatedWidth, height: height))
 
         let origin = computeAppKitOrigin(
             panelSize: NSSize(width: estimatedWidth, height: height),
+            lineHeight: lineHeight,
+            badgeRowHeight: badgeRowHeight,
             caretRectAX: caretRectAX,
             fieldRectAX: fieldRectAX
         )
@@ -60,7 +80,7 @@ public final class GhostSuggestionController {
         }
 
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 260, height: 32),
+            contentRect: NSRect(x: 0, y: 0, width: 260, height: 44),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -83,10 +103,13 @@ public final class GhostSuggestionController {
         return panel
     }
 
-    /// Converts Accessibility top-left screen coordinates to AppKit bottom-left coordinates
-    /// and places the pill just below the caret line so it never obscures text after the cursor.
+    /// Converts Accessibility top-left screen coordinates to AppKit bottom-left coordinates.
+    /// Aligns the top row (ghost text) flush with the editor's caret baseline, with the `⇥ | TAB`
+    /// badge sitting cleanly below the caret line.
     private func computeAppKitOrigin(
         panelSize: NSSize,
+        lineHeight: CGFloat,
+        badgeRowHeight: CGFloat,
         caretRectAX: CGRect?,
         fieldRectAX: CGRect?
     ) -> NSPoint {
@@ -95,10 +118,15 @@ public final class GhostSuggestionController {
         var candidate: NSPoint?
         var caretFlipY: CGFloat?
         if let caret = caretRectAX {
-            // Cotabby-style inline placement right at the caret line!
-            let inlineY = primaryHeight - caret.maxY + (caret.height - panelSize.height) / 2
+            // In AppKit (Y grows upward), caret's bottom edge is `primaryHeight - caret.maxY`.
+            // The ghost text sits in the TOP portion of the panel (above `badgeRowHeight + 3`),
+            // so we shift the panel down by `badgeRowHeight + 3` so the text row aligns to the caret's baseline.
+            let caretBottomAppKit = primaryHeight - caret.maxY
+            let verticalCenterOffset = (caret.height - lineHeight) / 2
+            let textRowBottomY = caretBottomAppKit + verticalCenterOffset - 1.5
+            let panelOriginY = textRowBottomY - (badgeRowHeight + 3)
             let aboveY = primaryHeight - caret.minY + 4
-            candidate = NSPoint(x: caret.maxX + 2, y: inlineY)
+            candidate = NSPoint(x: caret.maxX, y: panelOriginY)
             caretFlipY = aboveY
         } else if let field = fieldRectAX {
             let appKitY = primaryHeight - field.minY + 6
@@ -118,7 +146,6 @@ public final class GhostSuggestionController {
         }
 
         var raw = candidate ?? NSPoint(x: visible.midX - panelSize.width / 2, y: visible.minY + 92)
-        // Flip above the caret line when near the bottom of the screen (e.g. Slack/Messages input boxes).
         if let aboveY = caretFlipY, raw.y < visible.minY + 8 {
             raw.y = aboveY
         }
@@ -132,23 +159,60 @@ private struct GhostSuggestionView: View {
     let model: GhostSuggestionModel
 
     var body: some View {
-        HStack(spacing: 5) {
-            Text(model.text)
-                .font(.system(size: 13.5))
-                .foregroundStyle(Color.secondary.opacity(0.78))
-                .lineLimit(1)
-                .truncationMode(.tail)
-            Text(model.acceptBadge)
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(Color.secondary.opacity(0.85))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 3.5))
-        }
-        .padding(.horizontal, model.isInlineAtCaret ? 2 : 8)
-        .padding(.vertical, model.isInlineAtCaret ? 1 : 4)
-        .background {
-            if !model.isInlineAtCaret {
+        if model.isInlineAtCaret {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.text)
+                    .font(.system(size: model.fontSize))
+                    .foregroundStyle(Color.secondary.opacity(0.68))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // Cotabby-style compact floating accept indicator tucked below the caret.
+                HStack(spacing: 4) {
+                    Text(model.acceptBadge)
+                        .font(.system(size: 9.5, weight: .bold))
+                    Rectangle()
+                        .fill(Color.black.opacity(0.28))
+                        .frame(width: 1, height: 9)
+                    Text(model.acceptLabel)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .tracking(0.4)
+                }
+                .foregroundStyle(Color.black.opacity(0.88))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    Color(red: 1.0, green: 0.49, blue: 0.34),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 3, y: 1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            HStack(spacing: 6) {
+                Text(model.text)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(Color.secondary.opacity(0.82))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                HStack(spacing: 3) {
+                    Text(model.acceptBadge)
+                        .font(.system(size: 9, weight: .bold))
+                    Text(model.acceptLabel)
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(Color.black.opacity(0.88))
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(
+                    Color(red: 1.0, green: 0.49, blue: 0.34),
+                    in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                )
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background {
                 RoundedRectangle(cornerRadius: 6)
                     .fill(.ultraThinMaterial)
                     .overlay(

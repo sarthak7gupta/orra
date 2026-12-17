@@ -56,6 +56,16 @@ extension LocalModelManager {
         return url
     }
 
+    func verifiedEngine(named name: String) -> URL? {
+        guard let pin = catalog?.files[name] else { return nil }
+        let url = modelsDirectory.appendingPathComponent(".engines").appendingPathComponent(name)
+        guard FileManager.default.isExecutableFile(atPath: url.path),
+              (try? pin.matches(url)) == true else {
+            return nil
+        }
+        return url
+    }
+
     func ensureEngine(_ model: ManagedModel, progress: @escaping @Sendable (Int64) -> Void) async throws -> Bool {
         guard let catalog, let pin = catalog.files[model.engine] else {
             throw OrraError.localRuntimeMissing("Open the packaged Orra.app to install local engines.")

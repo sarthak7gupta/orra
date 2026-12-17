@@ -97,22 +97,36 @@ struct ManagedEngine: STTProvider, LLMProvider {
             grammar = #"root ::= [^\n\r<]*"#
         }
 
-        let input = try Self.temporaryFile(Data(basePrompt.utf8), extension: "txt")
-        defer { try? FileManager.default.removeItem(at: input) }
-        let grammarFile = try Self.temporaryFile(Data(grammar.utf8), extension: "gbnf")
-        defer { try? FileManager.default.removeItem(at: grammarFile) }
+        // Cap base-model token budget for snappy inline latency (16-32 tokens is plenty for 1 line).
+        let baseMaxTokens = min(maxOut, 28)
+        let stopTokens = ["\n", "<think>", "<|endoftext|>", "<|im_end|>"]
 
-        // Cap base-model token budget for snappy inline latency (20-48 tokens is plenty for 1 line).
-        let baseMaxTokens = min(maxOut, 32)
-        let args = [
-            "-m", modelPath,
-            "-no-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
-            "-f", input.path,
-            "--grammar-file", grammarFile.path,
-            "-c", "1024", "-n", String(baseMaxTokens), "--temp", "0.0",
-            "-r", "\n", "-r", "<think>", "-r", "<|endoftext|>", "-r", "<|im_end|>"
-        ]
-        var text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 15)
+        var text: String
+        if let serverURL = manager.verifiedEngine(named: "llama-server") {
+            text = try await LlamaServerClient.shared.complete(
+                serverExecutable: serverURL,
+                modelPath: modelPath,
+                prompt: basePrompt,
+                grammar: grammar,
+                maxTokens: baseMaxTokens,
+                stop: stopTokens
+            )
+        } else {
+            let input = try Self.temporaryFile(Data(basePrompt.utf8), extension: "txt")
+            defer { try? FileManager.default.removeItem(at: input) }
+            let grammarFile = try Self.temporaryFile(Data(grammar.utf8), extension: "gbnf")
+            defer { try? FileManager.default.removeItem(at: grammarFile) }
+
+            let args = [
+                "-m", modelPath,
+                "-no-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
+                "-f", input.path,
+                "--grammar-file", grammarFile.path,
+                "-c", "1024", "-n", String(baseMaxTokens), "--temp", "0.0",
+                "-r", "\n", "-r", "<think>", "-r", "<|endoftext|>", "-r", "<|im_end|>"
+            ]
+            text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 15)
+        }
         let marker = " [end of text]"
         if text.hasSuffix(marker) { text.removeLast(marker.count) }
 

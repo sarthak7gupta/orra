@@ -37,7 +37,7 @@ public final class GlobalHotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private(set) var isActiveTap = false
-    private var stateMachine = TalkGestureStateMachine()
+    private var stateMachine = TalkGestureStateMachine(tapThreshold: 0.32, doubleTapWindow: 0.45)
     private var triggerKey: TalkTriggerKey = .fnGlobe
     private var isTriggerDown = false
     private var isControlDown = false
@@ -211,7 +211,12 @@ public final class GlobalHotkeyMonitor {
             return false
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
+        // Use hardware HID event timestamp (nanoseconds since boot) when available so main-thread
+        // audio startup latency never inflates tap duration or breaks double-tap Fn hands-free.
+        let rawNanos = event.timestamp
+        let eventTime: TimeInterval = rawNanos > 0
+            ? Double(rawNanos) / 1_000_000_000.0
+            : ProcessInfo.processInfo.systemUptime
 
         if type == .leftMouseDown || type == .rightMouseDown || type == .scrollWheel {
             if let onPointerEvent {
@@ -253,12 +258,12 @@ public final class GlobalHotkeyMonitor {
                 if event.flags.contains(.maskControl) && stateMachine.state != .handsFree {
                     action = stateMachine.handleHandsFreeChordDown()
                 } else {
-                    action = stateMachine.handleTalkKeyDown(at: now)
+                    action = stateMachine.handleTalkKeyDown(at: eventTime)
                 }
             } else {
-                action = stateMachine.handleTalkKeyUp(at: now)
-                if case .awaitingSecondTap = stateMachine.state {
-                    scheduleDoubleTapTimeout()
+                action = stateMachine.handleTalkKeyUp(at: eventTime)
+                if case .awaitingSecondTap(let releasedAt) = stateMachine.state {
+                    scheduleDoubleTapTimeout(releasedAt: releasedAt)
                 }
             }
 
@@ -311,12 +316,11 @@ public final class GlobalHotkeyMonitor {
         }
     }
 
-    private func scheduleDoubleTapTimeout() {
+    private func scheduleDoubleTapTimeout(releasedAt: TimeInterval) {
         let delay = stateMachine.doubleTapWindow + 0.02
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            let action = self.stateMachine.handleDoubleTapTimeout(at: now)
+            let action = self.stateMachine.handleDoubleTapTimeout(at: releasedAt + delay)
             if action != .none {
                 self.onAction?(action)
             }

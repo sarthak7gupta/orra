@@ -38,7 +38,7 @@ if [ "$SIGNING_IDENTITY" = "-" ] || [ "${LOCAL_ENGINES:-0}" = "1" ]; then
 fi
 plutil -insert files -dictionary "$manifest"
 cp .build/engines/bin/*-LICENSE "$APP_DIR/Contents/Resources/"
-for engine in llama-completion whisper-cli sherpa-onnx-offline; do
+for engine in llama-completion llama-server whisper-cli sherpa-onnx-offline; do
     helper="$assets/$engine"
     cp ".build/engines/bin/$engine" "$helper"
     if [ "$SIGNING_IDENTITY" = "-" ]; then

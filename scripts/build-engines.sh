@@ -28,7 +28,7 @@ compile() {
         local build="$src-$arch"
         cmake -S "$src" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="$arch" \
           -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
-          -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF \
+          -DGGML_METAL_EMBED_LIBRARY=ON -DLLAMA_BUILD_SERVER=ON -DLLAMA_OPENSSL=OFF \
           -DWHISPER_BUILD_TESTS=OFF -DLLAMA_BUILD_TESTS=OFF
         cmake --build "$build" --target "$target" -j 6
         inputs+=("$build/bin/$target")
@@ -38,6 +38,7 @@ compile() {
 }
 ARCHS="${ARCHS:-$(uname -m)}"
 compile llama.cpp b9000 llama-completion 98bac6351ee3a1c6490e6c84940fdf213a39cf5f8f2100a680e646fa57a43608
+compile llama.cpp b9000 llama-server 98bac6351ee3a1c6490e6c84940fdf213a39cf5f8f2100a680e646fa57a43608
 compile whisper.cpp v1.8.3 whisper-cli 870ba21409cdf66697dc4db15ebdb13bc67037d76c7cc63756c81471d8f1731a
 
 sherpa=sherpa-onnx-v2.0.4-osx-universal2-static-no-tts
