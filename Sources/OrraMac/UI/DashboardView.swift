@@ -516,6 +516,13 @@ private struct AutocompleteTab: View {
                 }
                 .onChange(of: controller.settings.autocomplete.acceptKey) { _, _ in controller.persistSettings() }
 
+                Picker("Prediction Length", selection: $controller.settings.autocomplete.predictionLength) {
+                    ForEach(AutocompletePredictionLength.allCases) { length in
+                        Text(length.displayName).tag(length)
+                    }
+                }
+                .onChange(of: controller.settings.autocomplete.predictionLength) { _, _ in controller.persistSettings() }
+
                 HStack {
                     Text("Pause Debounce: \(controller.settings.autocomplete.debounceMilliseconds) ms")
                     Slider(

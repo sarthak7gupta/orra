@@ -206,7 +206,8 @@ public final class AutocompleteCoordinator {
                 prefix: cursorCtx.prefix,
                 suffix: cursorCtx.suffix,
                 appName: target.appName,
-                style: effectiveStyle
+                style: effectiveStyle,
+                predictionLength: autoSettings.predictionLength
             )
 
             do {
@@ -215,7 +216,11 @@ public final class AutocompleteCoordinator {
                 guard !(self.isDictatingProvider?() ?? false) else { return }
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
 
-                guard let cleaned = AutocompleteEngine.sanitizeSuggestion(raw, prefix: cursorCtx.prefix) else {
+                guard let cleaned = AutocompleteEngine.sanitizeSuggestion(
+                    raw,
+                    prefix: cursorCtx.prefix,
+                    predictionLength: autoSettings.predictionLength
+                ) else {
                     return
                 }
 

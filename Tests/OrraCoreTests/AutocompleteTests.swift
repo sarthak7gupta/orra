@@ -123,8 +123,31 @@ struct AutocompleteTests {
 
         let high = try JSONDecoder().decode(
             AutocompleteSettings.self,
-            from: Data(#"{"debounceMilliseconds":9999}"#.utf8)
+            from: Data(#"{"debounceMilliseconds":9999,"predictionLength":"short"}"#.utf8)
         )
         #expect(high.debounceMilliseconds == 1_500)
+        #expect(high.predictionLength == .short)
+
+        // Default when missing or unknown
+        #expect(low.predictionLength == .medium)
+    }
+
+    @Test("PredictionLength enforces word caps and updates prompt guidance")
+    func predictionLengthEnforcement() {
+        let promptShort = AutocompleteEngine.buildPrompt(
+            prefix: "Hey Maya, can we ",
+            suffix: "",
+            appName: "Slack",
+            style: .chat,
+            predictionLength: .short
+        )
+        #expect(promptShort.system.contains("1 to 4 words"))
+
+        let raw = "move the design review to Friday afternoon at 2 PM please"
+        let shortOut = AutocompleteEngine.sanitizeSuggestion(raw, prefix: "can we ", predictionLength: .short)
+        #expect(shortOut == "move the design review")
+
+        let medOut = AutocompleteEngine.sanitizeSuggestion(raw, prefix: "can we ", predictionLength: .medium)
+        #expect(medOut == "move the design review to Friday afternoon at 2 PM")
     }
 }
