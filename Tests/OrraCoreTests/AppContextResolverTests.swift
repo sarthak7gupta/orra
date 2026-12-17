@@ -162,6 +162,18 @@ struct AppContextResolverTests {
         let sentJSON = try JSONSerialization.jsonObject(with: Data(llm.lastPrompt!.user.utf8)) as? [String: Any]
         #expect(sentJSON?["screen_context"] == nil)
 
+        // 1b. Excluded app (1Password) also strips selected_text in Command Mode
+        let cmdLLM = CapturingLLM()
+        _ = try await processor.process(
+            audio: audio,
+            settings: settings,
+            stt: MockSTT(text: "Hey Orra, rewrite this"),
+            resolveLLM: { cmdLLM },
+            context: excludedCtx
+        )
+        let cmdJSON = try JSONSerialization.jsonObject(with: Data(cmdLLM.lastPrompt!.user.utf8)) as? [String: Any]
+        #expect(cmdJSON?["selected_text"] == nil)
+
         // 2. Custom `.raw` rule skips LLM completely
         let rawRuleSettings = OrraSettings(
             style: .clean,

@@ -106,12 +106,18 @@ public enum AccessibilityBridge {
         }
 
         // Check subrole (Apple defines AXSecureTextField as kAXSecureTextFieldSubrole on AXTextField).
+        // Fail closed on unexpected AX errors; allow .attributeUnsupported / .noValue for controls without subroles.
         var subroleRef: CFTypeRef?
         let subroleStatus = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleRef)
-        if subroleStatus == .success,
-           let subrole = subroleRef as? String,
-           subrole == (kAXSecureTextFieldSubrole as String) {
-            return .secure
+        switch subroleStatus {
+        case .success:
+            if let subrole = subroleRef as? String, subrole == (kAXSecureTextFieldSubrole as String) {
+                return .secure
+            }
+        case .attributeUnsupported, .noValue:
+            break
+        default:
+            return .unavailableOrMismatch
         }
 
         return .safe(element: element, role: role)

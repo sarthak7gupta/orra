@@ -407,7 +407,7 @@ public struct LocalWhisperSTTProvider: STTProvider {
                     process.waitUntilExit()
                     watchdog.cancel()
                     // Bounded wait so descendants retaining pipe handles can never hang indefinitely.
-                    _ = group.wait(timeout: .now() + 2.0)
+                    let waitResult = group.wait(timeout: .now() + 2.0)
 
                     if box.wasCancelled {
                         continuation.resume(throwing: CancellationError())
@@ -416,6 +416,12 @@ public struct LocalWhisperSTTProvider: STTProvider {
 
                     if box.didTimeout {
                         continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper timed out."))
+                        return
+                    }
+
+                    // Do not touch outBox/errBox if background pipe readers are still running.
+                    guard waitResult == .success else {
+                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper output pipe timed out."))
                         return
                     }
 

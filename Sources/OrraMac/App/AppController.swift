@@ -111,7 +111,7 @@ public final class AppController {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.ducker.restore()
             }
         }
