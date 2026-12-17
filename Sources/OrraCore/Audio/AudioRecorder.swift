@@ -38,6 +38,9 @@ public final class AudioRecorder: @unchecked Sendable {
     private var generation: UInt64 = 0
     private var lastLevelEmitTime: TimeInterval = 0
     private var levelCallback: (@Sendable (Float) -> Void)?
+    private var configChangeObserver: NSObjectProtocol?
+
+    public var onDeviceConfigurationChanged: (@Sendable () -> Void)?
 
     public init() {}
 
@@ -282,14 +285,28 @@ public final class AudioRecorder: @unchecked Sendable {
 
         // Re-check under lock: if cancel()/stop() raced while engine.start() was running,
         // tear down the engine immediately so we never leak a live mic.
+        let changeCallback = onDeviceConfigurationChanged
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            // Audio hardware changed mid-recording (e.g. Bluetooth/USB mic plugged or unplugged).
+            // Cancel cleanly so we never hang on a dead audio graph.
+            self?.cancel()
+            changeCallback?()
+        }
+
         lock.lock()
         let stillActive = isRecordingFlag && generation == activeGeneration
         if stillActive {
             self.engine = engine
+            self.configChangeObserver = observer
         }
         lock.unlock()
 
         if !stillActive {
+            NotificationCenter.default.removeObserver(observer)
             inputNode.removeTap(onBus: 0)
             engine.stop()
         }
@@ -298,14 +315,19 @@ public final class AudioRecorder: @unchecked Sendable {
     public func stop() throws -> AudioCaptureResult {
         lock.lock()
         let activeEngine = engine
+        let activeObserver = configChangeObserver
         let samples = capturedSamples
         let callback = levelCallback
         engine = nil
+        configChangeObserver = nil
         capturedSamples.removeAll(keepingCapacity: false)
         isRecordingFlag = false
         generation &+= 1
         lock.unlock()
 
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
         if let activeEngine {
             activeEngine.inputNode.removeTap(onBus: 0)
             activeEngine.stop()
@@ -324,13 +346,18 @@ public final class AudioRecorder: @unchecked Sendable {
     public func cancel() {
         lock.lock()
         let activeEngine = engine
+        let activeObserver = configChangeObserver
         let callback = levelCallback
         engine = nil
+        configChangeObserver = nil
         capturedSamples.removeAll(keepingCapacity: false)
         isRecordingFlag = false
         generation &+= 1
         lock.unlock()
 
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
         if let activeEngine {
             activeEngine.inputNode.removeTap(onBus: 0)
             activeEngine.stop()

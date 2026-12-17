@@ -30,6 +30,7 @@ public final class AppController {
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
     public var speechRecognitionStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     public var whisperCLIAvailable = false
+    public var launchAtLoginEnabled = false
     public var modelDownloadProgress: [LocalWhisperModel: Double] = [:]
     public var downloadedModels: Set<LocalWhisperModel> = []
 
@@ -68,6 +69,17 @@ public final class AppController {
                 self?.pill.updateLevel(level)
             }
         }
+        recorder.onDeviceConfigurationChanged = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.ducker.restore()
+                self.isRecording = false
+                self.hotkeyMonitor.syncIdle()
+                self.refreshDevices()
+                self.statusText = "Ready"
+                self.pill.show(state: .notice("Audio device changed — recording stopped"))
+            }
+        }
 
         hotkeyMonitor.onAction = { [weak self] action in
             self?.handleGestureAction(action)
@@ -76,7 +88,7 @@ public final class AppController {
             self?.autocomplete.handleKeyDown(event) ?? false
         }
         hotkeyMonitor.onPointerEvent = { [weak self] in
-            self?.autocomplete.dismiss()
+            self?.autocomplete.dismissIfActive()
         }
 
         installSystemObservers()
@@ -84,6 +96,7 @@ public final class AppController {
         refreshPermissions()
         refreshDownloadedModels()
         refreshWhisperCLIAvailability()
+        launchAtLoginEnabled = LaunchAtLoginController.isEnabled
         startHotkeyMonitorIfPossible()
     }
 
@@ -275,6 +288,17 @@ public final class AppController {
 
     public func startHotkeyMonitorIfPossible() {
         hotkeyActive = hotkeyMonitor.start()
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginController.setEnabled(enabled)
+            launchAtLoginEnabled = LaunchAtLoginController.isEnabled
+            lastError = nil
+        } catch {
+            launchAtLoginEnabled = LaunchAtLoginController.isEnabled
+            lastError = "Launch at Login requires running from Orra.app: \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Settings & Keychain

@@ -91,9 +91,12 @@ public final class GhostSuggestionController {
         let primaryHeight = NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 900
 
         var candidate: NSPoint?
+        var caretFlipY: CGFloat?
         if let caret = caretRectAX {
-            let appKitY = primaryHeight - caret.maxY - panelSize.height - 4
-            candidate = NSPoint(x: caret.maxX, y: appKitY)
+            let belowY = primaryHeight - caret.maxY - panelSize.height - 4
+            let aboveY = primaryHeight - caret.minY + 4
+            candidate = NSPoint(x: caret.maxX, y: belowY)
+            caretFlipY = aboveY
         } else if let field = fieldRectAX {
             let appKitY = primaryHeight - field.maxY - panelSize.height - 6
             candidate = NSPoint(x: field.minX, y: appKitY)
@@ -111,7 +114,11 @@ public final class GhostSuggestionController {
             return candidate ?? NSPoint(x: 200, y: 200)
         }
 
-        let raw = candidate ?? NSPoint(x: visible.midX - panelSize.width / 2, y: visible.minY + 92)
+        var raw = candidate ?? NSPoint(x: visible.midX - panelSize.width / 2, y: visible.minY + 92)
+        // Flip above the caret line when near the bottom of the screen (e.g. Slack/Messages input boxes).
+        if let aboveY = caretFlipY, raw.y < visible.minY + 8 {
+            raw.y = aboveY
+        }
         let clampedX = min(max(visible.minX + 8, raw.x), visible.maxX - panelSize.width - 8)
         let clampedY = min(max(visible.minY + 8, raw.y), visible.maxY - panelSize.height - 8)
         return NSPoint(x: clampedX, y: clampedY)

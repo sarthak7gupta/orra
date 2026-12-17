@@ -629,13 +629,18 @@ private struct ProvidersMicTab: View {
 
     var body: some View {
         Form {
-            Section("Hotkey & Clipboard") {
+            Section("Hotkey, Launch & Clipboard") {
                 Picker("Talk Key", selection: $controller.settings.triggerKey) {
                     ForEach(TalkTriggerKey.allCases) { key in
                         Text(key.displayName).tag(key)
                     }
                 }
                 .onChange(of: controller.settings.triggerKey) { _, _ in controller.persistSettings() }
+
+                Toggle("Launch Orra at login", isOn: Binding(
+                    get: { controller.launchAtLoginEnabled },
+                    set: { controller.setLaunchAtLogin($0) }
+                ))
 
                 Toggle("Preserve clipboard contents after paste", isOn: $controller.settings.preserveClipboard)
                     .onChange(of: controller.settings.preserveClipboard) { _, _ in controller.persistSettings() }

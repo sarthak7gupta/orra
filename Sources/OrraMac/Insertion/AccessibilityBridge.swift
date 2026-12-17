@@ -15,19 +15,41 @@ public struct TargetAppContext: Sendable, Equatable {
     }
 }
 
-public struct TextFieldCursorContext: Sendable, Equatable {
+/// Thread-safe wrapper around an `AXUIElement` reference for identity (`CFEqual`) checks.
+public final class AXElementBox: @unchecked Sendable {
+    public let element: AXUIElement
+
+    public init(_ element: AXUIElement) {
+        self.element = element
+    }
+
+    public func matches(_ other: AXUIElement) -> Bool {
+        CFEqual(element, other)
+    }
+}
+
+public struct TextFieldCursorContext: Sendable {
     public let prefix: String
     public let suffix: String
     public let caretLocation: Int
     public let caretRectAX: CGRect?
     public let fieldRectAX: CGRect?
+    public let elementBox: AXElementBox
 
-    public init(prefix: String, suffix: String, caretLocation: Int, caretRectAX: CGRect?, fieldRectAX: CGRect?) {
+    public init(
+        prefix: String,
+        suffix: String,
+        caretLocation: Int,
+        caretRectAX: CGRect?,
+        fieldRectAX: CGRect?,
+        elementBox: AXElementBox
+    ) {
         self.prefix = prefix
         self.suffix = suffix
         self.caretLocation = caretLocation
         self.caretRectAX = caretRectAX
         self.fieldRectAX = fieldRectAX
+        self.elementBox = elementBox
     }
 }
 
@@ -289,25 +311,28 @@ public enum AccessibilityBridge {
             suffix: suffix,
             caretLocation: caretLoc,
             caretRectAX: caretRect,
-            fieldRectAX: fieldRect
+            fieldRectAX: fieldRect,
+            elementBox: AXElementBox(element)
         )
     }
 
     /// Fail-closed insertion specifically for Tab autocomplete:
-    /// Requires a verified `.safe` focused AX element in `expectedTargetPID` at the exact `expectedCaretLocation`
-    /// with a collapsed selection. Silently aborts on any uncertainty (NEVER mutates clipboard on mismatch).
+    /// Requires a verified `.safe` focused AX element in `expectedTargetPID` matching `expectedElement` (`CFEqual`)
+    /// at the exact `expectedCaretLocation` with a collapsed selection. Silently aborts on any uncertainty.
     @MainActor
     public static func insertAutocomplete(
         _ text: String,
         expectedTargetPID: pid_t,
         expectedBundleID: String?,
+        expectedElement: AXElementBox,
         expectedCaretLocation: Int,
         preserveClipboard: Bool
     ) -> Bool {
         guard !text.isEmpty,
               isTrusted(prompt: false),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedTargetPID,
-              case .safe(let element, let role) = inspectFocusedElement(expectedPID: expectedTargetPID) else {
+              case .safe(let element, let role) = inspectFocusedElement(expectedPID: expectedTargetPID),
+              expectedElement.matches(element) else {
             return false
         }
 
@@ -337,7 +362,10 @@ public enum AccessibilityBridge {
                 return false
             }
             snapshot = captured
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedTargetPID else {
+            // Re-verify PID and focused element identity immediately before posting Cmd+V.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedTargetPID,
+                  case .safe(let currentEl, _) = inspectFocusedElement(expectedPID: expectedTargetPID),
+                  expectedElement.matches(currentEl) else {
                 return false
             }
         }

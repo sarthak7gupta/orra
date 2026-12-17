@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT_DIR/dist/Orra.app"
 BUILD_CONFIG="${1:-debug}"
+SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
+APP_VERSION="${APP_VERSION:-1.0.0}"
 
 cd "$ROOT_DIR"
 swift build -c "$BUILD_CONFIG"
@@ -14,7 +16,7 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Orra"
 
-cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
+cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -32,7 +34,7 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -47,5 +49,13 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-codesign --force --deep --sign - "$APP_DIR"
-echo "Built $APP_DIR"
+if [ "$SIGNING_IDENTITY" = "-" ]; then
+    codesign --force --deep --sign - "$APP_DIR"
+else
+    codesign --force --deep --options runtime \
+        --entitlements "$ROOT_DIR/build/entitlements.mac.plist" \
+        --sign "$SIGNING_IDENTITY" \
+        --timestamp "$APP_DIR"
+fi
+
+echo "Built $APP_DIR (version $APP_VERSION, sign=$SIGNING_IDENTITY)"

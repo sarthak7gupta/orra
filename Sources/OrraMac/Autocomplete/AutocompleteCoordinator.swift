@@ -45,6 +45,7 @@ public final class AutocompleteCoordinator {
         let text: String
         let targetPID: pid_t
         let targetBundleID: String?
+        let elementBox: AXElementBox
         let caretLocation: Int
     }
 
@@ -87,6 +88,7 @@ public final class AutocompleteCoordinator {
                         suggestion.text,
                         expectedTargetPID: suggestion.targetPID,
                         expectedBundleID: suggestion.targetBundleID,
+                        expectedElement: suggestion.elementBox,
                         expectedCaretLocation: suggestion.caretLocation,
                         preserveClipboard: preserve
                     )
@@ -118,6 +120,11 @@ public final class AutocompleteCoordinator {
 
         scheduleDebouncedCompletion(settings: settings)
         return false
+    }
+
+    public func dismissIfActive() {
+        guard activeSuggestion != nil || debounceTask != nil || requestTask != nil else { return }
+        dismiss()
     }
 
     public func dismiss() {
@@ -214,6 +221,7 @@ public final class AutocompleteCoordinator {
                     text: cleaned,
                     targetPID: pid,
                     targetBundleID: target.bundleID,
+                    elementBox: cursorCtx.elementBox,
                     caretLocation: cursorCtx.caretLocation
                 )
                 self.overlay.show(
