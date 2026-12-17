@@ -70,9 +70,12 @@ public enum ModelProbe: Hashable, Sendable {
 
 extension OrraSettings {
     public var requiredModels: [ModelProbe: String] {
-        var result: [ModelProbe: String] = [.speech(sttProvider, sttModel, sttCustomBaseURL, language): "Speech"]
-        if llmProvider != .none {
-            result[.text(llmProvider, llmModel, llmCustomBaseURL)] = "Cleanup and commands"
+        var result: [ModelProbe: String] = [:]
+        if dictationEnabled {
+            result[.speech(sttProvider, sttModel, sttCustomBaseURL, language)] = "Speech"
+            if llmProvider != .none {
+                result[.text(llmProvider, llmModel, llmCustomBaseURL)] = "Cleanup and commands"
+            }
         }
         if autocomplete.enabled {
             let check = ModelProbe.text(autocomplete.provider, autocomplete.model, autocomplete.customBaseURL)

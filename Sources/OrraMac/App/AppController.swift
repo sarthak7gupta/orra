@@ -493,8 +493,15 @@ public final class AppController {
 
     public func persistSettings() {
         hotkeyMonitor.setTriggerKey(settings.triggerKey)
+        if !settings.dictationEnabled && isRecording {
+            cancelEverything()
+        }
         if !settings.autocomplete.enabled {
             autocomplete.dismiss()
+            Task { await LlamaServerClient.shared.shutdown() }
+        }
+        if !settings.autocorrect.enabled {
+            autocorrect.resetBuffer()
         }
         checkModels()
         store.saveSettings(settings)
@@ -569,10 +576,18 @@ public final class AppController {
         case .none:
             break
         case .startRecording(let handsFree):
+            guard settings.dictationEnabled else {
+                hotkeyMonitor.syncIdle()
+                return
+            }
             if !startRecording(handsFree: handsFree) {
                 hotkeyMonitor.syncIdle()
             }
         case .restartRecording:
+            guard settings.dictationEnabled else {
+                hotkeyMonitor.syncIdle()
+                return
+            }
             recorder.cancel()
             ducker.restore()
             isRecording = false
@@ -580,7 +595,7 @@ public final class AppController {
                 hotkeyMonitor.syncIdle()
             }
         case .lockHandsFree:
-            guard isRecording else {
+            guard settings.dictationEnabled, isRecording else {
                 hotkeyMonitor.syncIdle()
                 return
             }

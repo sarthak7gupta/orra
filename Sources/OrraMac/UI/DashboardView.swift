@@ -87,6 +87,95 @@ private struct HomeTab: View {
                         controller.toggleManualRecording()
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(!controller.settings.dictationEnabled && !controller.isRecording)
+                }
+
+                GroupBox("Features & Hotkey") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle(isOn: Binding(
+                            get: { controller.settings.dictationEnabled },
+                            set: {
+                                controller.settings.dictationEnabled = $0
+                                controller.persistSettings()
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Voice Dictation", systemImage: "waveform")
+                                    .font(.headline)
+                                Text(controller.settings.dictationEnabled
+                                     ? "Hold \(controller.settings.triggerKey.shortName) to talk · Ctrl + \(controller.settings.triggerKey.shortName) hands-free · \(controller.settings.sttProvider.displayName)"
+                                     : "Off — dictation hotkey is paused")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+
+                        HStack {
+                            Label("Dictation Hotkey", systemImage: "command")
+                                .font(.callout)
+                                .foregroundStyle(controller.settings.dictationEnabled ? .primary : .secondary)
+                            Spacer()
+                            Picker("Dictation Hotkey", selection: Binding(
+                                get: { controller.settings.triggerKey },
+                                set: {
+                                    controller.settings.triggerKey = $0
+                                    controller.persistSettings()
+                                }
+                            )) {
+                                ForEach(TalkTriggerKey.allCases) { key in
+                                    Text(key.displayName).tag(key)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 210)
+                            .disabled(!controller.settings.dictationEnabled)
+                        }
+
+                        Divider()
+
+                        Toggle(isOn: Binding(
+                            get: { controller.settings.autocomplete.enabled },
+                            set: {
+                                controller.settings.autocomplete.enabled = $0
+                                controller.persistSettings()
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Text Completion (Tab)", systemImage: "text.cursor")
+                                    .font(.headline)
+                                Text(controller.settings.autocomplete.enabled
+                                     ? "Accept word by word with \(controller.settings.autocomplete.acceptKey.displayName) · \(controller.settings.autocomplete.model)"
+                                     : "Off — no inline ghost suggestions")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+
+                        Divider()
+
+                        Toggle(isOn: Binding(
+                            get: { controller.settings.autocorrect.enabled },
+                            set: {
+                                controller.settings.autocorrect.enabled = $0
+                                controller.persistSettings()
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Local Auto-Correct", systemImage: "textformat.abc.dottedunderline")
+                                    .font(.headline)
+                                Text(controller.settings.autocorrect.enabled
+                                     ? "100% offline · Learns your vocabulary & typing patterns · ⌫ to undo"
+                                     : "Off — no automatic typo fixes")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                    }
+                    .padding(6)
                 }
 
                 let issues = controller.setupIssues

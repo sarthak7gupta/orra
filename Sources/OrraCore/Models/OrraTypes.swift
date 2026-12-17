@@ -280,6 +280,7 @@ public struct HistoryEntry: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct OrraSettings: Codable, Sendable, Equatable {
+    public var dictationEnabled: Bool
     public var triggerKey: TalkTriggerKey
     public var sttProvider: STTProviderKind
     public var sttModel: String
@@ -309,6 +310,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var snippets: [SnippetEntry]
 
     public init(
+        dictationEnabled: Bool = true,
         triggerKey: TalkTriggerKey = .fnGlobe,
         sttProvider: STTProviderKind = .appleSpeech,
         sttModel: String? = nil,
@@ -334,6 +336,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         dictionary: [DictionaryEntry] = [],
         snippets: [SnippetEntry] = []
     ) {
+        self.dictationEnabled = dictationEnabled
         self.triggerKey = triggerKey
         self.sttProvider = sttProvider
         self.sttModel = sttModel ?? sttProvider.defaultModel
@@ -361,7 +364,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case triggerKey, sttProvider, sttModel, sttCustomBaseURL
+        case dictationEnabled, triggerKey, sttProvider, sttModel, sttCustomBaseURL
         case llmProvider, llmModel, llmCustomBaseURL
         case style, insertionMode, customStylePrompt, language, wakePhrase
         case preserveClipboard, preferredMicUID
@@ -376,6 +379,8 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = OrraSettings()
+
+        self.dictationEnabled = try c.decodeIfPresent(Bool.self, forKey: .dictationEnabled) ?? defaults.dictationEnabled
 
         let rawTrigger = try c.decodeIfPresent(String.self, forKey: .triggerKey)
         self.triggerKey = rawTrigger.flatMap(TalkTriggerKey.init(rawValue:)) ?? defaults.triggerKey
