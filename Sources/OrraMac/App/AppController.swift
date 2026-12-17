@@ -29,12 +29,14 @@ public final class AppController {
     public var hotkeyActive = false
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
     public var speechRecognitionStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
+    public var whisperCLIAvailable = false
     public var modelDownloadProgress: [LocalWhisperModel: Double] = [:]
     public var downloadedModels: Set<LocalWhisperModel> = []
 
     private let store = SettingsStore()
     private let keychain = KeychainStore()
     public let modelManager = LocalModelManager()
+    private var downloadTokens: [LocalWhisperModel: UUID] = [:]
     private let recorder = AudioRecorder()
     private let processor = DictationProcessor()
     private let pill = FloatingPillController()
@@ -64,6 +66,7 @@ public final class AppController {
         refreshDevices()
         refreshPermissions()
         refreshDownloadedModels()
+        refreshWhisperCLIAvailability()
         startHotkeyMonitorIfPossible()
     }
 
@@ -98,6 +101,7 @@ public final class AppController {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshPermissions()
+                self?.refreshWhisperCLIAvailability()
                 self?.startHotkeyMonitorIfPossible()
             }
         }
@@ -142,33 +146,50 @@ public final class AppController {
 
     // MARK: - Local Model Manager
 
+    public func refreshWhisperCLIAvailability() {
+        whisperCLIAvailable = LocalWhisperSTTProvider.findWhisperCLI() != nil
+    }
+
     public func refreshDownloadedModels() {
         downloadedModels = Set(LocalWhisperModel.allCases.filter { modelManager.isDownloaded($0) })
     }
 
     public func downloadLocalModel(_ model: LocalWhisperModel) {
-        guard modelDownloadProgress[model] == nil else { return }
+        guard downloadTokens[model] == nil else { return }
+        let token = UUID()
+        downloadTokens[model] = token
         modelDownloadProgress[model] = 0.01
         let manager = modelManager
+
         Task { @MainActor [weak self] in
             do {
                 _ = try await manager.download(model) { progress in
                     Task { @MainActor in
-                        self?.modelDownloadProgress[model] = progress
+                        guard let self, self.downloadTokens[model] == token else { return }
+                        self.modelDownloadProgress[model] = progress
                     }
                 }
-                self?.modelDownloadProgress.removeValue(forKey: model)
-                self?.refreshDownloadedModels()
+                guard let self, self.downloadTokens[model] == token else { return }
+                self.downloadTokens.removeValue(forKey: model)
+                self.modelDownloadProgress.removeValue(forKey: model)
+                self.refreshDownloadedModels()
+            } catch is CancellationError {
+                guard let self, self.downloadTokens[model] == token else { return }
+                self.downloadTokens.removeValue(forKey: model)
+                self.modelDownloadProgress.removeValue(forKey: model)
             } catch {
-                self?.modelDownloadProgress.removeValue(forKey: model)
-                self?.lastError = error.localizedDescription
+                guard let self, self.downloadTokens[model] == token else { return }
+                self.downloadTokens.removeValue(forKey: model)
+                self.modelDownloadProgress.removeValue(forKey: model)
+                self.lastError = error.localizedDescription
             }
         }
     }
 
     public func cancelLocalModelDownload(_ model: LocalWhisperModel) {
-        modelManager.cancelDownload(model)
+        downloadTokens.removeValue(forKey: model)
         modelDownloadProgress.removeValue(forKey: model)
+        modelManager.cancelDownload(model)
     }
 
     public func deleteLocalModel(_ model: LocalWhisperModel) {
@@ -323,6 +344,19 @@ public final class AppController {
             break
         @unknown default:
             return false
+        }
+
+        // Pre-check Speech Recognition permission before recording when Apple Speech is selected.
+        if settings.sttProvider == .appleSpeech {
+            let speechStatus = AppleSpeechSTTProvider.authorizationStatus()
+            speechRecognitionStatus = speechStatus
+            if speechStatus != .authorized {
+                let msg = "Enable Speech Recognition in Providers & Mic for Apple Speech."
+                lastError = msg
+                statusText = "Speech denied"
+                pill.show(state: .error(msg))
+                return false
+            }
         }
 
         do {

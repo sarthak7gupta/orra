@@ -1,8 +1,11 @@
 import Foundation
 
 /// Transcribes audio directly via Google Gemini's multimodal `generateContent` endpoint
-/// using inline base64 WAV data and `x-goog-api-key`.
+/// using inline base64 WAV data, `systemInstruction` separation, and `x-goog-api-key`.
 public struct GeminiAudioSTTProvider: STTProvider {
+    /// Conservative cap below Gemini's 20 MB inline payload limit (accounting for base64 expansion).
+    public static let maxInlineWAVBytes = 14 * 1024 * 1024
+
     public let baseURL: String
     public let apiKey: String
     public let model: String
@@ -26,10 +29,13 @@ public struct GeminiAudioSTTProvider: STTProvider {
         hintPrompt: String?
     ) async throws -> String {
         let base = try EndpointValidator.validatedBaseURL(baseURL)
-        let allowedModelChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
-        guard !model.isEmpty,
-              model.unicodeScalars.allSatisfy({ allowedModelChars.contains($0) }) else {
+        guard EndpointValidator.isValidGeminiModelID(model) else {
             throw OrraError.invalidEndpoint("Invalid Gemini model identifier.")
+        }
+
+        let wav = audio.wavData
+        guard wav.count <= Self.maxInlineWAVBytes else {
+            throw OrraError.apiError(statusCode: 413, message: safeHTTPStatusMessage(413))
         }
 
         let url = base.appendingPathComponent("models/\(model):generateContent")
@@ -39,12 +45,12 @@ public struct GeminiAudioSTTProvider: STTProvider {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
-        var instruction = "Transcribe the spoken audio verbatim. Output ONLY the transcript text with no preamble or commentary."
+        var systemText = "You are a speech-to-text transcription engine. Transcribe the spoken audio verbatim. Output ONLY the transcript text with no preamble or commentary."
         if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
-            instruction += " Spoken language: \(language)."
+            systemText += " Expected language: \(language)."
         }
         if let hintPrompt = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hintPrompt.isEmpty {
-            instruction += " Preferred vocabulary/spellings: \(hintPrompt)."
+            systemText += " Preferred vocabulary spellings: \(hintPrompt)."
         }
 
         struct InlineData: Encodable {
@@ -58,15 +64,16 @@ public struct GeminiAudioSTTProvider: STTProvider {
         struct Content: Encodable { let parts: [Part] }
         struct GenerationConfig: Encodable { let temperature: Double }
         struct GeminiAudioRequest: Encodable {
+            let systemInstruction: Content
             let contents: [Content]
             let generationConfig: GenerationConfig
         }
 
         let payload = GeminiAudioRequest(
+            systemInstruction: .init(parts: [.init(text: systemText, inlineData: nil)]),
             contents: [
                 .init(parts: [
-                    .init(text: instruction, inlineData: nil),
-                    .init(text: nil, inlineData: .init(mimeType: "audio/wav", data: audio.wavData.base64EncodedString()))
+                    .init(text: nil, inlineData: .init(mimeType: "audio/wav", data: wav.base64EncodedString()))
                 ])
             ],
             generationConfig: .init(temperature: 0.0)
@@ -88,20 +95,31 @@ public struct GeminiAudioSTTProvider: STTProvider {
         }
 
         struct GeminiResponse: Decodable {
+            struct PromptFeedback: Decodable { let blockReason: String? }
             struct Candidate: Decodable {
                 struct Content: Decodable {
                     struct Part: Decodable { let text: String? }
                     let parts: [Part]?
                 }
                 let content: Content?
+                let finishReason: String?
             }
+            let promptFeedback: PromptFeedback?
             let candidates: [Candidate]?
         }
 
         do {
             let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
-            return (decoded.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? "")
+            if let blockReason = decoded.promptFeedback?.blockReason, !blockReason.isEmpty {
+                throw OrraError.decodingError("Gemini blocked the audio request (\(blockReason)).")
+            }
+            guard let firstCandidate = decoded.candidates?.first else {
+                throw OrraError.decodingError("Gemini returned no transcription candidates.")
+            }
+            return (firstCandidate.content?.parts?.compactMap(\.text).joined() ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch let err as OrraError {
+            throw err
         } catch {
             throw OrraError.decodingError("Unexpected Gemini audio payload.")
         }

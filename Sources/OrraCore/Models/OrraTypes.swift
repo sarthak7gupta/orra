@@ -397,6 +397,7 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
     case localModelMissing(String)
     case localRuntimeMissing(String)
     case speechPermissionDenied
+    case onDeviceSpeechUnavailable(String)
     case decodingError(String)
 
     public var errorDescription: String? {
@@ -421,6 +422,8 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
             return "Local Whisper CLI not found. \(hint)"
         case .speechPermissionDenied:
             return "Speech Recognition permission is required for Apple Speech."
+        case .onDeviceSpeechUnavailable(let locale):
+            return "On-device Apple Speech is unavailable for \(locale). Download the dictation language in System Settings › Keyboard › Dictation, or switch to Local Whisper."
         case .decodingError(let message):
             return "Failed to parse API response: \(message)"
         }

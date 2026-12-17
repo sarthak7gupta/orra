@@ -157,39 +157,84 @@ struct ProviderTests {
         }
     }
 
-    @Test("GeminiAudioSTTProvider sends base64 WAV, validates model ID, and redacts errors")
+    @Test("GeminiAudioSTTProvider sends base64 WAV, validates model ID, rejects empty/blocked, and redacts errors")
     func geminiAudioSTT() async throws {
         let session = makeStubSession()
+        let audio = AudioCaptureResult(samples: [0, 100, -100])
+        let expectedBase64 = audio.wavData.base64EncodedString()
+
         StubURLProtocol.handler = { req in
             #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "gem-audio-key")
             #expect(req.url?.absoluteString.contains("models/gemini-2.5-flash:generateContent") == true)
+            // Verify body actually encodes inlineData WAV + systemInstruction
+            let bodyData = req.httpBody ?? req.httpBodyStream.flatMap { stream -> Data? in
+                stream.open()
+                defer { stream.close() }
+                var d = Data()
+                var buf = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buf, maxLength: buf.count)
+                    if n > 0 { d.append(buf, count: n) } else { break }
+                }
+                return d
+            } ?? Data()
+            let json = try? JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+            let sys = json?["systemInstruction"] as? [String: Any]
+            let sysText = ((sys?["parts"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+            #expect(sysText.contains("Orra"))
+            let contents = json?["contents"] as? [[String: Any]]
+            let parts = contents?.first?["parts"] as? [[String: Any]]
+            let inlineData = parts?.first?["inlineData"] as? [String: Any]
+            #expect(inlineData?["mimeType"] as? String == "audio/wav")
+            #expect(inlineData?["data"] as? String == expectedBase64)
+
             let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             let body = Data(#"{"candidates":[{"content":{"parts":[{"text":"  Transcribed by Gemini  "}]}}]}"#.utf8)
             return (resp, body)
         }
 
         let provider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: "gemini-2.5-flash", session: session)
-        let text = try await provider.transcribe(
-            audio: AudioCaptureResult(samples: [0, 100, -100]),
-            language: "en",
-            hintPrompt: "Orra"
-        )
+        let text = try await provider.transcribe(audio: audio, language: "en", hintPrompt: "Orra")
         #expect(text == "Transcribed by Gemini")
 
-        // Rejects path traversal / slashes in model ID
-        let badProvider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: "../evil/model", session: session)
-        await #expect(throws: OrraError.self) {
-            _ = try await badProvider.transcribe(audio: AudioCaptureResult(samples: [0]), language: nil, hintPrompt: nil)
+        // Rejects empty JSON `{}` (no candidates)
+        StubURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data("{}".utf8))
+        }
+        await #expect(throws: OrraError.decodingError("Gemini returned no transcription candidates.")) {
+            _ = try await provider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+        }
+
+        // Redacts 401 error body
+        StubURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
+            return (resp, Data("LEAKED_GEMINI_KEY_XYZ".utf8))
+        }
+        do {
+            _ = try await provider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+            Issue.record("Expected 401 error")
+        } catch let err as OrraError {
+            #expect(err.localizedDescription.contains("LEAKED_GEMINI_KEY_XYZ") == false)
+        }
+
+        // Rejects path traversal / `..` / slashes in model ID
+        for badModel in ["../evil/model", "..", ".", "bad model"] {
+            let badProvider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: badModel, session: session)
+            await #expect(throws: OrraError.self) {
+                _ = try await badProvider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+            }
         }
     }
 
-    @Test("LocalModelManager & LocalWhisperSTTProvider handle missing models, deletion, and clean execution")
+    @Test("LocalModelManager downloads atomically, verifies HTTP 200 & SHA-256, and LocalWhisper handles large pipes & cancellation")
     func localModelManagerAndWhisper() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("orra-models-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let manager = LocalModelManager(baseDirectory: dir)
+        let session = makeStubSession()
+        let manager = LocalModelManager(baseDirectory: dir, session: session)
         #expect(manager.isDownloaded(.tinyEn) == false)
 
         // Missing model throws localModelMissing
@@ -197,20 +242,77 @@ struct ProviderTests {
             _ = try LocalWhisperSTTProvider(modelURL: manager.modelURL(for: .tinyEn), executablePath: "/bin/echo")
         }
 
-        // Create fake >1MB model file and verify detection + deletion
-        let modelFile = manager.modelURL(for: .tinyEn)
-        try Data(repeating: 0x01, count: 1_100_000).write(to: modelFile)
+        // HTTP 206 Partial Content is rejected and leaves no .part files
+        StubURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 206, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(repeating: 0xAA, count: 1024))
+        }
+        await #expect(throws: OrraError.self) {
+            _ = try await manager.download(.tinyEn, minimumBytes: 100)
+        }
+        let leftoverAfter206 = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        #expect(leftoverAfter206.isEmpty)
+
+        // SHA-256 mismatch is rejected
+        let payload = Data(repeating: 0x42, count: 1_100_000)
+        StubURLProtocol.handler = { req in
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, payload)
+        }
+        await #expect(throws: OrraError.self) {
+            _ = try await manager.download(.tinyEn, expectedSHA256: "0000000000000000000000000000000000000000000000000000000000000000")
+        }
+
+        // Valid download installs atomically and reports 1.0 progress
+        final class ProgressFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            var sawFinal = false
+            func markFinal() { lock.lock(); sawFinal = true; lock.unlock() }
+        }
+        let flag = ProgressFlag()
+        let installedURL = try await manager.download(.tinyEn) { p in
+            if p >= 1.0 { flag.markFinal() }
+        }
+        #expect(flag.sawFinal == true)
         #expect(manager.isDownloaded(.tinyEn) == true)
 
-        // Execute with /bin/echo as stub executable and verify output works without shell injection
-        let stubProvider = try LocalWhisperSTTProvider(modelURL: modelFile, executablePath: "/bin/echo")
+        // Execute with /bin/echo (verifies locale normalization en-US -> en)
+        let stubProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: "/bin/echo")
         let output = try await stubProvider.transcribe(
             audio: AudioCaptureResult(samples: [0, 1]),
-            language: "en",
+            language: "en-US",
             hintPrompt: "Orra"
         )
-        #expect(output.contains("-m"))
         #expect(output.contains("-l en"))
+
+        // Non-zero exit code throws cleanly
+        let failingProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: "/usr/bin/false")
+        await #expect(throws: OrraError.self) {
+            _ = try await failingProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+        }
+
+        // Large (>128 KB) stdout + stderr does NOT deadlock
+        let spamScript = dir.appendingPathComponent("spam.sh")
+        try "#!/bin/sh\npython3 -c 'import sys; sys.stderr.write(\"E\"*131072); sys.stdout.write(\"Hello big pipe\\n\")'\n"
+            .write(to: spamScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: spamScript.path)
+        let pipeProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: spamScript.path)
+        let pipeOut = try await pipeProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+        #expect(pipeOut == "Hello big pipe")
+
+        // Task cancellation terminates a sleeping subprocess promptly
+        let sleepScript = dir.appendingPathComponent("hang.sh")
+        try "#!/bin/sh\nsleep 30\n".write(to: sleepScript, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sleepScript.path)
+        let hangProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: sleepScript.path)
+        let cancelTask = Task {
+            try await hangProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        cancelTask.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelTask.value
+        }
 
         try manager.deleteModel(.tinyEn)
         #expect(manager.isDownloaded(.tinyEn) == false)

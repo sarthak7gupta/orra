@@ -460,8 +460,12 @@ private struct ProvidersMicTab: View {
                                 controller.requestSpeechRecognitionAccess()
                             }
                             .controlSize(.small)
+                        } else if !AppleSpeechSTTProvider.supportsOnDevice(language: controller.settings.language) {
+                            Label("Offline asset unavailable", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
                         } else {
-                            Label("Ready", systemImage: "checkmark.circle.fill")
+                            Label("On-Device Ready", systemImage: "checkmark.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         }
@@ -503,10 +507,17 @@ private struct ProvidersMicTab: View {
                         }
                     }
 
-                    if LocalWhisperSTTProvider.findWhisperCLI() == nil {
-                        Text("Tip: install `whisper-cli` via `brew install whisper-cpp` to run downloaded Whisper models offline.")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
+                    if !controller.whisperCLIAvailable {
+                        HStack {
+                            Text("Install `whisper-cli` via `brew install whisper-cpp` to run downloaded models offline.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("Recheck") {
+                                controller.refreshWhisperCLIAvailability()
+                            }
+                            .controlSize(.small)
+                        }
                     }
                 } else {
                     TextField("Model", text: $controller.settings.sttModel)

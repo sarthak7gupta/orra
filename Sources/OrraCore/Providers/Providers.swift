@@ -54,6 +54,15 @@ public enum EndpointValidator {
         return url
     }
 
+    /// Validates a Gemini model identifier (rejects empty, `.`, `..`, slashes, or spaces).
+    public static func isValidGeminiModelID(_ model: String) -> Bool {
+        guard !model.isEmpty, model != ".", model != "..", !model.contains("..") else {
+            return false
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
+        return model.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
     /// Returns a stable origin identifier (e.g. `https://api.example.com:8443`) for scoping custom API keys.
     public static func originKey(for rawURL: String) -> String? {
         guard let url = try? validatedBaseURL(rawURL),
@@ -321,9 +330,7 @@ public struct GeminiLLMProvider: LLMProvider {
 
     public func complete(prompt: PromptPair) async throws -> String {
         let base = try EndpointValidator.validatedBaseURL(baseURL)
-        let allowedModelChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
-        guard !model.isEmpty,
-              model.unicodeScalars.allSatisfy({ allowedModelChars.contains($0) }) else {
+        guard EndpointValidator.isValidGeminiModelID(model) else {
             throw OrraError.invalidEndpoint("Invalid Gemini model identifier.")
         }
         let url = base.appendingPathComponent("models/\(model):generateContent")
@@ -515,6 +522,8 @@ public struct DictationProcessor: Sendable {
             language: trimmedLang.isEmpty ? nil : trimmedLang,
             hintPrompt: hint
         ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        try Task.checkCancellation()
 
         guard !rawTranscript.isEmpty else {
             return PipelineResult(

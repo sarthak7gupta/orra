@@ -1,12 +1,21 @@
+import CryptoKit
 import Foundation
 
-/// Manages one-click download, listing, and deletion of local Whisper GGML models
-/// in ~/Library/Application Support/Orra/Models/.
+/// Manages one-click download, integrity verification, atomic installation, and deletion
+/// of local Whisper GGML models in ~/Library/Application Support/Orra/Models/.
 public final class LocalModelManager: @unchecked Sendable {
+    public static let minimumModelSizeBytes: Int64 = 1_000_000
+
+    private struct ActiveDownload {
+        let id: UUID
+        let task: URLSessionDownloadTask
+        let observation: NSKeyValueObservation?
+    }
+
     public let modelsDirectory: URL
     private let session: URLSession
     private let lock = NSLock()
-    private var activeDownloads: [LocalWhisperModel: URLSessionDownloadTask] = [:]
+    private var activeDownloads: [LocalWhisperModel: ActiveDownload] = [:]
 
     public init(baseDirectory: URL? = nil, session: URLSession = .shared) {
         if let baseDirectory {
@@ -24,12 +33,8 @@ public final class LocalModelManager: @unchecked Sendable {
     }
 
     public func isDownloaded(_ model: LocalWhisperModel) -> Bool {
-        let url = modelURL(for: model)
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber else {
-            return false
-        }
-        return size.int64Value > 1_000_000
+        guard let size = fileSizeBytes(for: model) else { return false }
+        return size > Self.minimumModelSizeBytes
     }
 
     public func fileSizeBytes(for model: LocalWhisperModel) -> Int64? {
@@ -48,95 +53,181 @@ public final class LocalModelManager: @unchecked Sendable {
         }
     }
 
-    /// Downloads a Whisper GGML model atomically with progress reporting.
+    /// Downloads a Whisper GGML model into a sibling `.part` file, verifies HTTP 200 + size + optional SHA-256,
+    /// and atomically replaces the destination file without ever destroying an existing valid model on failure.
     public func download(
         _ model: LocalWhisperModel,
+        expectedSHA256: String? = nil,
+        minimumBytes: Int64 = LocalModelManager.minimumModelSizeBytes,
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
         let destination = modelURL(for: model)
+        let downloadID = UUID()
 
-        let (tempURL, response) = try await downloadWithProgress(
+        let (stagedURL, response) = try await downloadWithProgress(
             from: model.downloadURL,
             model: model,
+            downloadID: downloadID,
             onProgress: onProgress
         )
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
 
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            try? FileManager.default.removeItem(at: tempURL)
-            throw OrraError.networkError("Model download failed (HTTP error).")
+        try Task.checkCancellation()
+
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw OrraError.networkError("Model download failed (expected HTTP 200, got \(code)).")
         }
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: stagedURL.path)
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard size >= minimumBytes else {
+            throw OrraError.networkError("Downloaded model file is incomplete (\(size) bytes).")
+        }
+
+        if let expectedSHA256 = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !expectedSHA256.isEmpty {
+            let actual = try Self.sha256Hex(ofFileAt: stagedURL)
+            guard actual == expectedSHA256 else {
+                throw OrraError.networkError("Model integrity verification failed (SHA-256 mismatch).")
+            }
+        }
+
+        try Task.checkCancellation()
 
         if FileManager.default.fileExists(atPath: destination.path) {
-            try FileManager.default.removeItem(at: destination)
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: stagedURL)
+        } else {
+            try FileManager.default.moveItem(at: stagedURL, to: destination)
         }
-        try FileManager.default.moveItem(at: tempURL, to: destination)
+
         onProgress?(1.0)
         return destination
     }
 
     public func cancelDownload(_ model: LocalWhisperModel) {
         lock.lock()
-        let task = activeDownloads.removeValue(forKey: model)
+        let active = activeDownloads.removeValue(forKey: model)
         lock.unlock()
-        task?.cancel()
+        active?.observation?.invalidate()
+        active?.task.cancel()
+    }
+
+    public static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while autoreleasepool(invoking: {
+            let chunk = handle.readData(ofLength: 1024 * 1024)
+            if chunk.isEmpty { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
+        let digest = hasher.finalize()
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private func downloadWithProgress(
         from url: URL,
         model: LocalWhisperModel,
+        downloadID: UUID,
         onProgress: (@Sendable (Double) -> Void)?
     ) async throws -> (URL, URLResponse) {
-        try await withCheckedThrowingContinuation { continuation in
-            let task = session.downloadTask(with: url) { [weak self] tempURL, response, error in
-                self?.lock.lock()
-                self?.activeDownloads.removeValue(forKey: model)
-                self?.lock.unlock()
+        let stagedDir = self.modelsDirectory
 
-                if let error {
-                    continuation.resume(throwing: OrraError.networkError(error.localizedDescription))
-                    return
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = session.downloadTask(with: url) { [weak self] tempURL, response, error in
+                    self?.clearActiveDownload(model: model, matching: downloadID)
+
+                    if let urlErr = error as? URLError, urlErr.code == .cancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    if let error {
+                        continuation.resume(throwing: OrraError.networkError(error.localizedDescription))
+                        return
+                    }
+                    guard let tempURL, let response else {
+                        continuation.resume(throwing: OrraError.networkError("Empty download response."))
+                        return
+                    }
+
+                    // Stage beside destination so replaceItemAt/moveItem is same-volume atomic.
+                    let staged = stagedDir.appendingPathComponent(".\(model.rawValue).\(downloadID.uuidString).part")
+                    do {
+                        try FileManager.default.moveItem(at: tempURL, to: staged)
+                        continuation.resume(returning: (staged, response))
+                    } catch {
+                        continuation.resume(throwing: OrraError.networkError(error.localizedDescription))
+                    }
                 }
-                guard let tempURL, let response else {
-                    continuation.resume(throwing: OrraError.networkError("Empty download response."))
-                    return
+
+                // Retain KVO observation inside ActiveDownload until completion/cancellation!
+                let observation: NSKeyValueObservation? = onProgress.map { handler in
+                    task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
+                        handler(progress.fractionCompleted)
+                    }
                 }
-                // Copy temp file out of URLSession's ephemeral location before callback returns.
-                let staged = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("orra-model-\(UUID().uuidString).part")
-                do {
-                    try FileManager.default.moveItem(at: tempURL, to: staged)
-                    continuation.resume(returning: (staged, response))
-                } catch {
-                    continuation.resume(throwing: OrraError.networkError(error.localizedDescription))
+
+                lock.lock()
+                if let previous = activeDownloads[model] {
+                    previous.observation?.invalidate()
+                    previous.task.cancel()
                 }
+                activeDownloads[model] = ActiveDownload(id: downloadID, task: task, observation: observation)
+                lock.unlock()
+
+                task.resume()
             }
-
-            var observation: NSKeyValueObservation?
-            if let onProgress {
-                observation = task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
-                    onProgress(progress.fractionCompleted)
-                }
-            }
-
-            lock.lock()
-            activeDownloads[model] = task
-            lock.unlock()
-
-            task.resume()
-            _ = observation
+        } onCancel: {
+            self.cancelDownloadIfMatching(model: model, id: downloadID)
         }
+    }
+
+    private func clearActiveDownload(model: LocalWhisperModel, matching id: UUID) {
+        lock.lock()
+        let active: ActiveDownload?
+        if activeDownloads[model]?.id == id {
+            active = activeDownloads.removeValue(forKey: model)
+        } else {
+            active = nil
+        }
+        lock.unlock()
+        active?.observation?.invalidate()
+    }
+
+    private func cancelDownloadIfMatching(model: LocalWhisperModel, id: UUID) {
+        lock.lock()
+        let active: ActiveDownload?
+        if activeDownloads[model]?.id == id {
+            active = activeDownloads.removeValue(forKey: model)
+        } else {
+            active = nil
+        }
+        lock.unlock()
+        active?.observation?.invalidate()
+        active?.task.cancel()
     }
 }
 
-/// Runs local `whisper-cli` (from whisper.cpp / Homebrew) with strict argument arrays
-/// (zero shell interpolation) and 0600 temporary WAV files always unlinked in `defer`.
+/// Runs local `whisper-cli` (from whisper.cpp / Homebrew) with strict argument arrays,
+/// concurrent pipe draining (zero 64 KB pipe deadlock), Task cancellation, timeout,
+/// and 0600 temporary WAV files always unlinked in `defer`.
 public struct LocalWhisperSTTProvider: STTProvider {
     public let modelURL: URL
     public let executablePath: String
+    public let timeoutSeconds: Double
 
-    public init(modelURL: URL, executablePath: String? = nil) throws {
-        guard FileManager.default.fileExists(atPath: modelURL.path) else {
+    public init(
+        modelURL: URL,
+        executablePath: String? = nil,
+        timeoutSeconds: Double = 60.0
+    ) throws {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: modelURL.path),
+              let size = attrs[.size] as? NSNumber,
+              size.int64Value > LocalModelManager.minimumModelSizeBytes else {
             throw OrraError.localModelMissing(modelURL.lastPathComponent)
         }
         guard let resolved = executablePath ?? Self.findWhisperCLI() else {
@@ -144,6 +235,7 @@ public struct LocalWhisperSTTProvider: STTProvider {
         }
         self.modelURL = modelURL
         self.executablePath = resolved
+        self.timeoutSeconds = timeoutSeconds
     }
 
     public static func findWhisperCLI() -> String? {
@@ -164,12 +256,15 @@ public struct LocalWhisperSTTProvider: STTProvider {
         let tempWAV = FileManager.default.temporaryDirectory
             .appendingPathComponent("orra-\(UUID().uuidString).wav")
 
-        // Create private 0600 file and ALWAYS unlink in defer.
-        FileManager.default.createFile(
+        // Create private 0600 file and verify creation succeeded.
+        let created = FileManager.default.createFile(
             atPath: tempWAV.path,
             contents: audio.wavData,
             attributes: [.posixPermissions: 0o600]
         )
+        guard created else {
+            throw OrraError.audioCaptureFailed("Failed to create temporary audio buffer for local Whisper.")
+        }
         defer { try? FileManager.default.removeItem(at: tempWAV) }
 
         var args = [
@@ -178,8 +273,10 @@ public struct LocalWhisperSTTProvider: STTProvider {
             "-nt", // no timestamps
             "-np"  // no prints except result
         ]
-        if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
-            args += ["-l", language]
+        if let rawLang = language?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLang.isEmpty {
+            // Normalize locale codes like "en-US" -> "en" for whisper-cli.
+            let normalized = rawLang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? rawLang
+            args += ["-l", normalized.lowercased()]
         } else {
             args += ["-l", "auto"]
         }
@@ -188,27 +285,139 @@ public struct LocalWhisperSTTProvider: STTProvider {
         }
 
         let execPath = self.executablePath
-        return try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: execPath)
-            process.arguments = args
-            let stdout = Pipe()
-            let stderr = Pipe()
-            process.standardOutput = stdout
-            process.standardError = stderr
+        let timeout = self.timeoutSeconds
+        let processArgs = args
 
-            do {
-                try process.run()
-            } catch {
-                throw OrraError.localRuntimeMissing(error.localizedDescription)
-            }
-            process.waitUntilExit()
+        final class ProcessBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var process: Process?
+            private var cancelled = false
+            private var timedOut = false
 
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            guard process.terminationStatus == 0 else {
-                throw OrraError.audioCaptureFailed("Local Whisper exited with code \(process.terminationStatus).")
+            var wasCancelled: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return cancelled
             }
-            return (String(data: data, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        }.value
+
+            var didTimeout: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return timedOut
+            }
+
+            func set(_ proc: Process) {
+                lock.lock()
+                process = proc
+                let shouldTerminate = cancelled || timedOut
+                lock.unlock()
+                if shouldTerminate && proc.isRunning {
+                    proc.terminate()
+                }
+            }
+
+            func cancel() {
+                lock.lock()
+                cancelled = true
+                let proc = process
+                lock.unlock()
+                if let proc, proc.isRunning {
+                    proc.terminate()
+                }
+            }
+
+            func markTimeout() {
+                lock.lock()
+                timedOut = true
+                let proc = process
+                lock.unlock()
+                if let proc, proc.isRunning {
+                    proc.terminate()
+                }
+            }
+        }
+
+        let box = ProcessBox()
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: execPath)
+                    process.arguments = processArgs
+
+                    let stdoutPipe = Pipe()
+                    let stderrPipe = Pipe()
+                    process.standardOutput = stdoutPipe
+                    process.standardError = stderrPipe
+                    box.set(process)
+
+                    // Drain BOTH stdout and stderr concurrently so pipes can NEVER deadlock at 64 KB.
+                    let group = DispatchGroup()
+                    final class DataBox: @unchecked Sendable { var data = Data() }
+                    let outBox = DataBox()
+                    let errBox = DataBox()
+
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+                    group.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                        group.leave()
+                    }
+
+                    let watchdog = DispatchWorkItem {
+                        box.markTimeout()
+                    }
+                    DispatchQueue.global(qos: .utility).asyncAfter(
+                        deadline: .now() + timeout,
+                        execute: watchdog
+                    )
+
+                    do {
+                        try process.run()
+                    } catch {
+                        watchdog.cancel()
+                        try? stdoutPipe.fileHandleForWriting.close()
+                        try? stderrPipe.fileHandleForWriting.close()
+                        continuation.resume(throwing: OrraError.localRuntimeMissing(error.localizedDescription))
+                        return
+                    }
+
+                    process.waitUntilExit()
+                    watchdog.cancel()
+                    group.wait()
+
+                    if box.wasCancelled {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    if box.didTimeout {
+                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper timed out."))
+                        return
+                    }
+
+                    guard process.terminationStatus == 0 else {
+                        let stderrTail = (String(data: errBox.data, encoding: .utf8) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                            .suffix(120)
+                        let detail = stderrTail.isEmpty ? "exit code \(process.terminationStatus)" : String(stderrTail)
+                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper failed: \(detail)"))
+                        return
+                    }
+
+                    let raw = (String(data: outBox.data, encoding: .utf8) ?? "")
+                        .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    continuation.resume(returning: raw)
+                }
+            }
+        } onCancel: {
+            box.cancel()
+        }
     }
 }
