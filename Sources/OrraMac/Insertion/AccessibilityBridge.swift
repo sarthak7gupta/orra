@@ -162,6 +162,7 @@ public enum AccessibilityBridge {
     }
 
     /// Reads the currently selected text in `expectedPID` via Accessibility (never reads secure fields).
+    /// Supports both standard Cocoa `kAXSelectedTextAttribute` and Chromium/Electron/WebKit `AXStringForTextMarkerRange`.
     public static func readSelectedText(expectedPID: pid_t?, maxCharacters: Int = 12_000) -> String? {
         guard let pid = expectedPID,
               case .safe(let element, _) = inspectFocusedElement(expectedPID: pid) else {
@@ -169,17 +170,38 @@ public enum AccessibilityBridge {
         }
 
         var selectedRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
+        if AXUIElementCopyAttributeValue(
             element,
             kAXSelectedTextAttribute as CFString,
             &selectedRef
         ) == .success,
-              let selected = selectedRef as? String,
-              !selected.isEmpty else {
-            return nil
+           let selected = selectedRef as? String,
+           !selected.isEmpty {
+            return String(selected.prefix(maxCharacters))
         }
 
-        return String(selected.prefix(maxCharacters))
+        // Chromium / Electron / WebKit fallback via AXSelectedTextMarkerRange.
+        var markerRangeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            element,
+            "AXSelectedTextMarkerRange" as CFString,
+            &markerRangeRef
+        ) == .success,
+           let markerRangeRef {
+            var strRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                "AXStringForTextMarkerRange" as CFString,
+                markerRangeRef,
+                &strRef
+            ) == .success,
+               let selected = strRef as? String,
+               !selected.isEmpty {
+                return String(selected.prefix(maxCharacters))
+            }
+        }
+
+        return nil
     }
 
     /// Reads opt-in nearby screen context (active window title + bounded focused text excerpt)

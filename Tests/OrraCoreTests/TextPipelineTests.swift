@@ -62,6 +62,11 @@ struct TextPipelineTests {
         let match = TextPipeline.detectCommandMode(transcript: "Hey   Orra, make this concise", wakePhrase: "Hey Orra")
         #expect(match == CommandModeMatch(instruction: "make this concise"))
 
+        // Phonetic STT variants of "Orra" ("Aura", "Ora", "Aurora") + comma after "Hey"
+        #expect(TextPipeline.detectCommandMode(transcript: "Hey, Aura, make it concise", wakePhrase: "Hey Orra") == CommandModeMatch(instruction: "make it concise"))
+        #expect(TextPipeline.detectCommandMode(transcript: "Hey Ora: shorten this", wakePhrase: "Hey Orra") == CommandModeMatch(instruction: "shorten this"))
+        #expect(TextPipeline.detectCommandMode(transcript: "Hey Aurora — turn this into a list", wakePhrase: "Hey Orra") == CommandModeMatch(instruction: "turn this into a list"))
+
         let metaMatch = TextPipeline.detectCommandMode(transcript: "Orra (v1): summarize café notes", wakePhrase: "Orra (v1)")
         #expect(metaMatch == CommandModeMatch(instruction: "summarize café notes"))
 

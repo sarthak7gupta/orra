@@ -24,17 +24,24 @@ public struct CommandModeMatch: Sendable, Equatable {
 /// and prompt-injection-resistant LLM prompt construction.
 public enum TextPipeline {
     /// Detects Command Mode using a configurable wake phrase (e.g. "Hey Orra, rewrite this").
-    /// Guards against empty wake phrases and matches flexible whitespace between words.
+    /// Guards against empty wake phrases, matches flexible whitespace/punctuation between words,
+    /// and accepts common STT phonetic spellings of "Orra" ("aura", "ora", "aurora").
     public static func detectCommandMode(transcript: String, wakePhrase: String) -> CommandModeMatch? {
         let words = wakePhrase
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map { NSRegularExpression.escapedPattern(for: String($0)) }
+            .map { word -> String in
+                let token = String(word)
+                if token.caseInsensitiveCompare("orra") == .orderedSame {
+                    return #"(?:orra|aura|ora|aurora|ора)"#
+                }
+                return NSRegularExpression.escapedPattern(for: token)
+            }
         guard !words.isEmpty else { return nil }
 
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let wakePattern = words.joined(separator: "\\s+")
+        let wakePattern = words.joined(separator: #"[\s,]+"#)
         let pattern = #"^(?i)"# + wakePattern + #"(?:[\s,:\-–—]+)(.+)$"#
 
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
