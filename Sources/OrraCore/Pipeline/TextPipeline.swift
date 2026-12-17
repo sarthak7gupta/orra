@@ -3,10 +3,12 @@ import Foundation
 public struct PromptPair: Sendable, Equatable {
     public let system: String
     public let user: String
+    public let maxTokens: Int?
 
-    public init(system: String, user: String) {
+    public init(system: String, user: String, maxTokens: Int? = nil) {
         self.system = system
         self.user = user
+        self.maxTokens = maxTokens
     }
 }
 

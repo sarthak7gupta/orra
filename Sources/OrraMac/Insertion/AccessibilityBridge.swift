@@ -227,64 +227,12 @@ public enum AccessibilityBridge {
     public static func readCursorContext(
         expectedPID: pid_t?,
         maxPrefix: Int = 500,
-        maxSuffix: Int = 200
+        maxSuffix: Int = 200,
+        fallbackPrefix: String? = nil
     ) -> TextFieldCursorContext? {
         guard let pid = expectedPID,
               case .safe(let element, _) = inspectFocusedElement(expectedPID: pid) else {
             return nil
-        }
-
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(
-            element,
-            kAXSelectedTextRangeAttribute as CFString,
-            &rangeRef
-        ) == .success,
-              let rangeRef,
-              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
-            return nil
-        }
-
-        var selectedRange = CFRange(location: 0, length: 0)
-        let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
-        guard AXValueGetValue(axRangeVal, .cfRange, &selectedRange),
-              selectedRange.length == 0,
-              selectedRange.location > 0 else {
-            return nil
-        }
-
-        let caretLoc = selectedRange.location
-        let prefixStart = max(0, caretLoc - maxPrefix)
-        let prefixLen = caretLoc - prefixStart
-
-        let totalChars = characterCount(of: element) ?? caretLoc
-        let suffixLen = max(0, min(maxSuffix, totalChars - caretLoc))
-
-        guard let prefix = readRange(from: element, location: prefixStart, length: prefixLen) else {
-            return nil
-        }
-        let suffix = suffixLen > 0 ? (readRange(from: element, location: caretLoc, length: suffixLen) ?? "") : ""
-
-        var caretRect: CGRect?
-        var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
-        if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
-            var boundsRef: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(
-                element,
-                kAXBoundsForRangeParameterizedAttribute as CFString,
-                caretRangeAX,
-                &boundsRef
-            ) == .success,
-               let boundsRef,
-               CFGetTypeID(boundsRef) == AXValueGetTypeID() {
-                var rect = CGRect.zero
-                let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
-                if AXValueGetValue(boundsVal, .cgRect, &rect),
-                   rect.height > 2, rect.height < 120,
-                   rect.origin.x.isFinite, rect.origin.y.isFinite {
-                    caretRect = rect
-                }
-            }
         }
 
         var fieldRect: CGRect?
@@ -306,14 +254,78 @@ public enum AccessibilityBridge {
             }
         }
 
-        return TextFieldCursorContext(
-            prefix: prefix,
-            suffix: suffix,
-            caretLocation: caretLoc,
-            caretRectAX: caretRect,
-            fieldRectAX: fieldRect,
-            elementBox: AXElementBox(element)
-        )
+        var rangeRef: CFTypeRef?
+        let hasRange = AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeRef
+        ) == .success
+
+        if hasRange,
+           let rangeRef,
+           CFGetTypeID(rangeRef) == AXValueGetTypeID() {
+            var selectedRange = CFRange(location: 0, length: 0)
+            let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
+            if AXValueGetValue(axRangeVal, .cfRange, &selectedRange),
+               selectedRange.length == 0,
+               selectedRange.location > 0 {
+                let caretLoc = selectedRange.location
+                let prefixStart = max(0, caretLoc - maxPrefix)
+                let prefixLen = caretLoc - prefixStart
+
+                let totalChars = characterCount(of: element) ?? caretLoc
+                let suffixLen = max(0, min(maxSuffix, totalChars - caretLoc))
+
+                if let prefix = readRange(from: element, location: prefixStart, length: prefixLen) {
+                    let suffix = suffixLen > 0 ? (readRange(from: element, location: caretLoc, length: suffixLen) ?? "") : ""
+
+                    var caretRect: CGRect?
+                    var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
+                    if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
+                        var boundsRef: CFTypeRef?
+                        if AXUIElementCopyParameterizedAttributeValue(
+                            element,
+                            kAXBoundsForRangeParameterizedAttribute as CFString,
+                            caretRangeAX,
+                            &boundsRef
+                        ) == .success,
+                           let boundsRef,
+                           CFGetTypeID(boundsRef) == AXValueGetTypeID() {
+                            var rect = CGRect.zero
+                            let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
+                            if AXValueGetValue(boundsVal, .cgRect, &rect),
+                               rect.height > 2, rect.height < 120,
+                               rect.origin.x.isFinite, rect.origin.y.isFinite {
+                                caretRect = rect
+                            }
+                        }
+                    }
+
+                    return TextFieldCursorContext(
+                        prefix: prefix,
+                        suffix: suffix,
+                        caretLocation: caretLoc,
+                        caretRectAX: caretRect,
+                        fieldRectAX: fieldRect,
+                        elementBox: AXElementBox(element)
+                    )
+                }
+            }
+        }
+
+        // Fallback for Electron / WhatsApp / Chromium web fields where kAXSelectedTextRangeAttribute is unsupported.
+        if let fb = fallbackPrefix, !fb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let bounded = fb.count > maxPrefix ? String(fb.suffix(maxPrefix)) : fb
+            return TextFieldCursorContext(
+                prefix: bounded,
+                suffix: "",
+                caretLocation: -1,
+                caretRectAX: nil,
+                fieldRectAX: fieldRect,
+                elementBox: AXElementBox(element)
+            )
+        }
+        return nil
     }
 
     /// Fail-closed insertion specifically for Tab autocomplete:
@@ -336,19 +348,22 @@ public enum AccessibilityBridge {
             return false
         }
 
-        // Verify caret has not moved and no selection was created since suggestion was generated.
-        var rangeRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
-              let rangeRef,
-              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
-            return false
-        }
-        var currentRange = CFRange(location: 0, length: 0)
-        let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
-        guard AXValueGetValue(axRangeVal, .cfRange, &currentRange),
-              currentRange.length == 0,
-              currentRange.location == expectedCaretLocation else {
-            return false
+        // Verify caret has not moved and no selection was created since suggestion was generated
+        // (skipped only when caretLocation == -1 for Electron/web fields without AXSelectedTextRange).
+        if expectedCaretLocation >= 0 {
+            var rangeRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+                  let rangeRef,
+                  CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
+                return false
+            }
+            var currentRange = CFRange(location: 0, length: 0)
+            let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
+            guard AXValueGetValue(axRangeVal, .cfRange, &currentRange),
+                  currentRange.length == 0,
+                  currentRange.location == expectedCaretLocation else {
+                return false
+            }
         }
 
         if tryVerifiedDirectAXInsert(text, element: element, role: role, bundleID: expectedBundleID) {

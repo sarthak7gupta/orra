@@ -32,10 +32,12 @@ struct ManagedEngine: STTProvider, LLMProvider {
         defer { try? FileManager.default.removeItem(at: input) }
         let system = try Self.temporaryFile(Data(prompt.system.utf8), extension: "txt")
         defer { try? FileManager.default.removeItem(at: system) }
+        let maxOut = prompt.maxTokens ?? 2048
+        let ctxSize = prompt.maxTokens != nil ? "2048" : "8192"
         let args = ["-m", directory.appendingPathComponent(model.files[0]).path,
                     "-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
                     "--system-prompt-file", system.path, "-f", input.path,
-                    "-c", "8192", "-n", "2048", "--temp", "0.1"]
+                    "-c", ctxSize, "-n", String(maxOut), "--temp", "0.1"]
         var text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 120)
         let marker = " [end of text]"
         if text.hasSuffix(marker) { text.removeLast(marker.count) }

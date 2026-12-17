@@ -93,12 +93,13 @@ public final class GhostSuggestionController {
         var candidate: NSPoint?
         var caretFlipY: CGFloat?
         if let caret = caretRectAX {
-            let belowY = primaryHeight - caret.maxY - panelSize.height - 4
+            // Cotabby-style inline placement right at the caret line!
+            let inlineY = primaryHeight - caret.maxY + (caret.height - panelSize.height) / 2
             let aboveY = primaryHeight - caret.minY + 4
-            candidate = NSPoint(x: caret.maxX, y: belowY)
+            candidate = NSPoint(x: caret.maxX + 2, y: inlineY)
             caretFlipY = aboveY
         } else if let field = fieldRectAX {
-            let appKitY = primaryHeight - field.maxY - panelSize.height - 6
+            let appKitY = primaryHeight - field.minY + 6
             candidate = NSPoint(x: field.minX, y: appKitY)
         }
 
@@ -129,27 +130,27 @@ private struct GhostSuggestionView: View {
     let model: GhostSuggestionModel
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             Text(model.text)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.84))
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.68))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text(model.acceptBadge)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(.white.opacity(0.88))
                 .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
+                .padding(.vertical, 1.5)
+                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color.black.opacity(0.86))
+            RoundedRectangle(cornerRadius: 6)
+                .fill(Color.black.opacity(0.76))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(.white.opacity(0.15), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
                 )
         )
     }

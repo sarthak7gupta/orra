@@ -44,17 +44,21 @@ public struct TypingKeyEvent: Sendable {
 @MainActor
 public final class AutocompleteCoordinator {
     private struct ActiveSuggestion {
-        let text: String
+        var text: String
         let targetPID: pid_t
         let targetBundleID: String?
         let elementBox: AXElementBox
-        let caretLocation: Int
+        var caretLocation: Int
+        let caretRectAX: CGRect?
+        let fieldRectAX: CGRect?
     }
 
     private let overlay = GhostSuggestionController()
     private let keychain: KeychainStore
 
     private var activeSuggestion: ActiveSuggestion?
+    private var typedBuffer: String = ""
+    private var typedBufferPID: pid_t?
     private var debounceTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
     private var generation: UInt64 = 0
@@ -80,10 +84,12 @@ public final class AutocompleteCoordinator {
             return false
         }
 
-        // If a suggestion is currently visible, handle Accept or Escape synchronously.
-        if let suggestion = activeSuggestion {
+        // If a suggestion is currently visible, handle Accept, Escape, or Cotabby-style live prefix consumption.
+        if var suggestion = activeSuggestion {
             if event.matchesAcceptKey(settings.autocomplete.acceptKey) {
-                dismiss()
+                typedBuffer.append(suggestion.text)
+                if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
+                dismiss(clearBuffer: false)
                 let preserve = settings.preserveClipboard
                 DispatchQueue.main.async {
                     _ = AccessibilityBridge.insertAutocomplete(
@@ -98,11 +104,36 @@ public final class AutocompleteCoordinator {
                 return true
             }
             if event.keyCode == Int64(kVK_Escape) {
-                dismiss()
+                dismiss(clearBuffer: false)
                 return true
             }
+            // If user types the exact next character(s) of the ghost suggestion, consume them smoothly in-place!
+            if !event.hasCommandOrControl,
+               !event.flags.contains(.maskAlternate),
+               !event.characters.isEmpty,
+               suggestion.text.lowercased().hasPrefix(event.characters.lowercased()) {
+                typedBuffer.append(event.characters)
+                if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
+                suggestion.text = String(suggestion.text.dropFirst(event.characters.count))
+                if suggestion.caretLocation >= 0 {
+                    suggestion.caretLocation += event.characters.utf16.count
+                }
+                if suggestion.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    dismiss(clearBuffer: false)
+                    scheduleDebouncedCompletion(settings: settings)
+                } else {
+                    activeSuggestion = suggestion
+                    overlay.show(
+                        suggestion: suggestion.text,
+                        acceptKey: settings.autocomplete.acceptKey,
+                        caretRectAX: suggestion.caretRectAX,
+                        fieldRectAX: suggestion.fieldRectAX
+                    )
+                }
+                return false
+            }
             // Any other keystroke dismisses the stale suggestion and lets the key pass through.
-            dismiss()
+            dismiss(clearBuffer: false)
         }
 
         // Navigation, function keys, Return, and shortcuts ALWAYS cancel pending debounce/requests.
@@ -116,8 +147,23 @@ public final class AutocompleteCoordinator {
             Int64(kVK_F9), Int64(kVK_F10), Int64(kVK_F11), Int64(kVK_F12)
         ]
         if event.hasCommandOrControl || nonTypingKeys.contains(event.keyCode) {
-            dismiss()
+            dismiss(clearBuffer: true)
             return false
+        }
+
+        // Maintain fallback typed buffer for Electron/web apps where AXSelectedTextRange is unavailable.
+        let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if typedBufferPID != currentPID {
+            typedBuffer = ""
+            typedBufferPID = currentPID
+        }
+        if event.keyCode == Int64(kVK_Delete) {
+            if !typedBuffer.isEmpty { typedBuffer.removeLast() }
+        } else if !event.characters.isEmpty {
+            typedBuffer.append(event.characters)
+            if typedBuffer.count > 500 {
+                typedBuffer = String(typedBuffer.suffix(500))
+            }
         }
 
         scheduleDebouncedCompletion(settings: settings)
@@ -125,17 +171,21 @@ public final class AutocompleteCoordinator {
     }
 
     public func dismissIfActive() {
+        typedBuffer = ""
         guard activeSuggestion != nil || debounceTask != nil || requestTask != nil else { return }
-        dismiss()
+        dismiss(clearBuffer: true)
     }
 
-    public func dismiss() {
+    public func dismiss(clearBuffer: Bool = true) {
         generation &+= 1
         debounceTask?.cancel()
         debounceTask = nil
         requestTask?.cancel()
         requestTask = nil
         activeSuggestion = nil
+        if clearBuffer {
+            typedBuffer = ""
+        }
         overlay.hide()
     }
 
@@ -177,12 +227,16 @@ public final class AutocompleteCoordinator {
             appName: target.appName
         )
         let keychain = self.keychain
+        let fallbackPrefix = self.typedBufferPID == pid ? self.typedBuffer : nil
 
         requestTask?.cancel()
         requestTask = Task { @MainActor [weak self] in
             // Offload AX cursor reads & Keychain lookup off @MainActor so the CGEventTap never stalls.
             let fetched: (TextFieldCursorContext, LLMProvider)? = await Task.detached(priority: .userInitiated) {
-                guard let cursorCtx = AccessibilityBridge.readCursorContext(expectedPID: pid) else {
+                guard let cursorCtx = AccessibilityBridge.readCursorContext(
+                    expectedPID: pid,
+                    fallbackPrefix: fallbackPrefix
+                ) else {
                     return nil
                 }
                 guard AutocompleteEngine.shouldTrigger(
@@ -229,7 +283,9 @@ public final class AutocompleteCoordinator {
                     targetPID: pid,
                     targetBundleID: target.bundleID,
                     elementBox: cursorCtx.elementBox,
-                    caretLocation: cursorCtx.caretLocation
+                    caretLocation: cursorCtx.caretLocation,
+                    caretRectAX: cursorCtx.caretRectAX,
+                    fieldRectAX: cursorCtx.fieldRectAX
                 )
                 self.overlay.show(
                     suggestion: cleaned,
