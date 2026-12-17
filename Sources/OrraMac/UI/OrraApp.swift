@@ -5,12 +5,73 @@ import SwiftUI
 @MainActor
 private final class OrraAppDelegate: NSObject, NSApplicationDelegate {
     var openWindow: OpenWindowAction?
+    var onDashboardClosed: (() -> Void)?
+    private var closeObserver: NSObjectProtocol?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let window = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                self?.handleWindowWillClose(window)
+            }
+        }
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard let openWindow else { return true }
-        openWindow(id: "dashboard")
-        sender.activate()
+        showSettings(using: openWindow)
         return false
+    }
+
+    func showSettings(using openWindow: OpenWindowAction) {
+        self.openWindow = openWindow
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        openWindow(id: "dashboard")
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func closeSettings(using dismissWindow: DismissWindowAction) {
+        if let window = dashboardWindow() {
+            window.performClose(nil)
+        } else {
+            dismissWindow(id: "dashboard")
+            returnToMenuBarOnly()
+        }
+    }
+
+    private func handleWindowWillClose(_ window: NSWindow) {
+        guard isDashboardWindow(window) else { return }
+        onDashboardClosed?()
+        // Wait one run-loop turn so AppKit finishes closing the window before switching policy.
+        DispatchQueue.main.async { [weak self] in
+            self?.returnToMenuBarOnly()
+        }
+    }
+
+    private func returnToMenuBarOnly() {
+        let hasVisibleSettings = NSApp.windows.contains { isDashboardWindow($0) && $0.isVisible }
+        guard !hasVisibleSettings else { return }
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+        NSApp.deactivate()
+    }
+
+    private func dashboardWindow() -> NSWindow? {
+        NSApp.windows.first { isDashboardWindow($0) }
+    }
+
+    private func isDashboardWindow(_ window: NSWindow) -> Bool {
+        if let id = window.identifier?.rawValue, id.contains("dashboard") {
+            return true
+        }
+        return window.title == "Orra Settings"
     }
 }
 
@@ -26,28 +87,30 @@ struct OrraApp: App {
             DashboardView(controller: controller)
                 .frame(minWidth: 740, minHeight: 500)
                 .onAppear {
-                    // Keep the scene action available after the Settings window closes.
                     delegate.openWindow = openWindow
-                    NSApp.setActivationPolicy(.regular)
-                    NSApp.activate()
-                }
-                .onDisappear {
-                    controller.permissionPanel.dismiss()
-                    NSApp.setActivationPolicy(.accessory)
+                    delegate.onDashboardClosed = { [controller] in
+                        controller.permissionPanel.dismiss()
+                    }
+                    if NSApp.activationPolicy() != .regular {
+                        NSApp.setActivationPolicy(.regular)
+                    }
+                    NSApp.activate(ignoringOtherApps: true)
                 }
         }
         .defaultSize(width: 820, height: 560)
         .commands {
             CommandGroup(after: .saveItem) {
                 Button("Close Settings") {
-                    dismissWindow(id: "dashboard")
+                    delegate.closeSettings(using: dismissWindow)
                 }
                 .keyboardShortcut("w", modifiers: .command)
             }
         }
 
         MenuBarExtra {
-            MenuBarContent(controller: controller)
+            MenuBarContent(controller: controller, onOpenSettings: {
+                delegate.showSettings(using: openWindow)
+            })
         } label: {
             Image(systemName: controller.isRecording ? "waveform.circle.fill" : "waveform")
         }
@@ -56,7 +119,7 @@ struct OrraApp: App {
 
 private struct MenuBarContent: View {
     @Bindable var controller: AppController
-    @Environment(\.openWindow) private var openWindow
+    let onOpenSettings: () -> Void
 
     var body: some View {
         Text("Orra — \(controller.statusText)")
@@ -102,8 +165,7 @@ private struct MenuBarContent: View {
         Divider()
 
         Button("Open Settings") {
-            openWindow(id: "dashboard")
-            NSApp.activate()
+            onOpenSettings()
         }
         .keyboardShortcut(",", modifiers: .command)
 
