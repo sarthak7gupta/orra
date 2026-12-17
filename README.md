@@ -2,9 +2,9 @@
 
 [Visit the Orra website](https://sarthak7gupta.github.io/orra/)
 
-> **The ultra-fast, private, zero-subscription Mac voice & context-aware autocomplete layer.**
+> **The ultra-fast, private, zero-subscription Mac voice dictation, Tab autocomplete, and local learning auto-correct layer.**
 
-Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (no Electron or WebView, no telemetry, MIT-licensed). It unifies **local-first dictation**, **multi-provider BYOK AI cleanup**, and **clean-room context-aware Tab autocomplete** in one Mac app.
+Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (no Electron or WebView, no telemetry, MIT-licensed). It unifies **local-first dictation**, **multi-provider BYOK AI cleanup**, **warm local Tab autocomplete**, and **100% local learning auto-correct** in one Mac app.
 
 ---
 
@@ -14,7 +14,8 @@ Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (no Electron or WebVie
 
 Orra opens Settings on launch. New installations use Apple Speech on device with local cleanup. Home shows **Ready** once permissions, the keyboard listener and all enabled models pass their checks. Local checks use synthetic silence or a short sample prompt. For external providers, choose **Test Models** to send those samples. Your provider may charge for these checks.
 
-- **Hold-to-Talk & Hands-Free (`CGEventTap`):** Zero-polling global hotkey (`Fn / Globe`, `Right Option`, or `Right Command`). Double-tap for hands-free lock, `Esc` to cancel, chord-safe (`Fn+Delete` never triggers recording), sleep/screen-lock safe.
+- **Hold-to-Talk & Hands-Free (`CGEventTap`):** Zero-polling global hotkey (`Fn / Globe`, `Right Option`, or `Right Command`). Hold to talk, press **`Ctrl + Fn`** (either order) for hands-free mode, tap `Fn` to stop, or `Esc` to cancel. Chord-safe (`Fn+Delete` never triggers recording) and sleep/screen-lock safe.
+- **Insertion Modes:** Choose **All at once** (polished on release) or **Sentence by sentence** (live VAD `SilenceChunker` streaming as you pause between sentences).
 - **Non-Activating Floating Pill (`NSPanel`):** Live RMS waveform pill floating cleanly over full-screen apps and Spaces without stealing focus.
 - **Local-First Speech-to-Text (Stage 1):**
   - **Apple Speech (Strictly On-Device):** Zero-download offline recognition via `Speech.framework` (never silently falls back to Apple cloud servers).
@@ -23,13 +24,18 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
   - **Cloud BYOK STT:** Groq Whisper, OpenAI, Google Gemini Audio, or custom OpenAI-compatible endpoints.
 - **Multi-Provider BYOK AI Cleanup & Command Mode (Stage 2):**
   - **Off** (instant deterministic local cleanup), **Orra Local Models**, **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints.
-  - **Backtrack, Smart Lists, Voice Commands** (`new line`, `new paragraph`, trailing `press enter`), **Styles** (`Clean`, `Email`, `Chat`, `AI Prompt`, `Notes`, `Custom`, `Raw`), **Dictionary**, **Snippets**, and **Command Mode** (`"Hey Orra, make this shorter"`).
+  - **Spoken-Number Normalization, Backtrack, Smart Lists, Voice Commands** (`new line`, `new paragraph`, trailing `press enter`), **Styles** (`Clean`, `Email`, `Chat`, `AI Prompt`, `Notes`, `Custom`, `Raw`), **Dictionary**, **Snippets**, and **Command Mode** (highlight text and say `"make it concise"`, or say `"Hey Orra, ..."`).
 - **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Cursor/Terminal → AI Prompt, Notes → Notes) with custom per-app overrides and opt-in bounded screen context for accurate name/term spelling.
 
 ### Context-Aware Tab Autocomplete (Opt-In)
-- **Inline Ghost Suggestions:** Watches typing pauses (configurable debounce), reads bounded text around the cursor off the main thread, and renders a non-activating ghost pill below the caret (flipping above near bottom screen edges, with field-anchor fallback for Electron/web apps).
-- **Dedicated Fast Model Slot:** Configure an ultra-fast model (e.g. Groq `llama-3.1-8b-instant` or local Ollama) independently of dictation cleanup.
+- **Inline Ghost Text & Word-by-Word Tab Acceptance:** Renders baseline-aligned inline ghost text directly at the caret with a compact `⇥ | TAB` indicator pill. Press `Tab` to accept word by word, keep typing to smoothly consume matching characters, or press `Esc` to dismiss.
+- **Warm Local `Qwen 3.5 2B Base` Engine (`llama-server`):** Runs raw next-token completion on a localhost-only warm server with KV-cache prompt reuse (~80–150 ms per suggestion) and GBNF prefix-grammar BPE healing for accurate half-word completions (e.g. `sugge` → `stion`). Also supports configurable **Prediction Length** (`Short / Medium / Long`) and cloud BYOK models.
 - **Conflict & Privacy Guardrails:** Auto-disabled in IDEs (Xcode, Cursor, VS Code, JetBrains, Android Studio), terminals, Orra itself, password managers (1Password, Keychain, Bitwarden), and `AXSecureTextField` inputs. Revalidates PID, focused `AXUIElement` (`CFEqual`), and exact caret offset before inserting.
+
+### Local Learning Auto-Correct (Opt-In, 100% Offline)
+- **Learns Your Vocabulary & Typing Patterns:** Uses QWERTY-weighted edit distance, bigram context, and macOS `NSSpellChecker` while locally learning your personal vocabulary (names, acronyms, jargon) and recurring typo slips.
+- **Instant `⌫` Backspace Undo:** Pressing Backspace immediately after an auto-correction reverts it in place and protects that word from future unwanted fixes.
+- **Zero Cloud, Full Control:** Stored strictly in local JSON with separate **Dictation** and **Typing** stats on the Home dashboard and per-app blocklists.
 
 ### Mac Hygiene & Security
 - **Keychain-Only Secrets:** All BYOK API keys stored in macOS Keychain (`SecItem`), scoped by origin for custom endpoints, never written to JSON or `UserDefaults`.
@@ -48,7 +54,7 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 | --- | --- | --- |
 | Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use |
 | Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use → Cleanup & commands |
-| Tab suggestions | Any installed text model | Use → Autocomplete, then enable Autocomplete |
+| Tab suggestions | Qwen 3.5 2B Base (Autocomplete) or any installed text model | Use for Autocomplete, then enable Autocomplete |
 
 **Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
 
