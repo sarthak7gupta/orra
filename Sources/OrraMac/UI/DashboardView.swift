@@ -323,7 +323,7 @@ private struct HistoryTab: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(.quaternary, in: Capsule())
-                            Text(entry.timestamp, style: .relative)
+                            Text(entry.timestamp.formatted(date: .abbreviated, time: .shortened))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
