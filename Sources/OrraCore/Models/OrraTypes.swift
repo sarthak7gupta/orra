@@ -24,6 +24,20 @@ public enum TalkTriggerKey: String, CaseIterable, Codable, Sendable, Identifiabl
     }
 }
 
+public enum DictationInsertionMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case allAtOnce
+    case sentenceBySentence
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .allAtOnce: return "All at once"
+        case .sentenceBySentence: return "Sentence by sentence"
+        }
+    }
+}
+
 public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiable {
     case clean
     case email
@@ -276,6 +290,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var llmCustomBaseURL: String
 
     public var style: DictationStyle
+    public var insertionMode: DictationInsertionMode
     public var customStylePrompt: String
     public var language: String // "" means auto-detect
     public var wakePhrase: String
@@ -302,6 +317,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         llmModel: String? = nil,
         llmCustomBaseURL: String = "",
         style: DictationStyle = .clean,
+        insertionMode: DictationInsertionMode = .allAtOnce,
         customStylePrompt: String = "",
         language: String = "",
         wakePhrase: String = "Hey Orra",
@@ -326,6 +342,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.llmModel = llmModel ?? llmProvider.defaultModel
         self.llmCustomBaseURL = llmCustomBaseURL
         self.style = style
+        self.insertionMode = insertionMode
         self.customStylePrompt = customStylePrompt
         self.language = language
         self.wakePhrase = wakePhrase
@@ -346,7 +363,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case triggerKey, sttProvider, sttModel, sttCustomBaseURL
         case llmProvider, llmModel, llmCustomBaseURL
-        case style, customStylePrompt, language, wakePhrase
+        case style, insertionMode, customStylePrompt, language, wakePhrase
         case preserveClipboard, preferredMicUID
         case avoidBluetoothHFP, autoDuckAudio
         case appAwareStylesEnabled, includeScreenContext
@@ -375,6 +392,8 @@ public struct OrraSettings: Codable, Sendable, Equatable {
 
         let rawStyle = try c.decodeIfPresent(String.self, forKey: .style)
         self.style = rawStyle.flatMap(DictationStyle.init(rawValue:)) ?? defaults.style
+        let rawInsertion = try c.decodeIfPresent(String.self, forKey: .insertionMode)
+        self.insertionMode = rawInsertion.flatMap(DictationInsertionMode.init(rawValue:)) ?? defaults.insertionMode
         self.customStylePrompt = try c.decodeIfPresent(String.self, forKey: .customStylePrompt) ?? defaults.customStylePrompt
         self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? defaults.language
         self.wakePhrase = try c.decodeIfPresent(String.self, forKey: .wakePhrase) ?? defaults.wakePhrase

@@ -88,6 +88,15 @@ public final class AppController {
 
     private var processingTask: Task<Void, Never>?
     private var processingGeneration: UInt64 = 0
+    private var silenceChunker = SilenceChunker()
+    private var streamingTarget: TargetAppContext?
+    private var streamingSessionActive = false
+    private var streamingGeneration: UInt64 = 0
+    private var streamingQueueTail: Task<Void, Never>?
+    private var streamingInsertedCount = 0
+    private var streamingCombinedRaw: [String] = []
+    private var streamingCombinedFinal: [String] = []
+    private var streamingTotalDuration: Double = 0
     private var observers: [NSObjectProtocol] = []
 
     public init() {
@@ -119,7 +128,18 @@ public final class AppController {
 
         recorder.setOnLevelUpdate { [weak self] level in
             Task { @MainActor in
-                self?.pill.updateLevel(level)
+                guard let self else { return }
+                self.pill.updateLevel(level)
+                if self.isRecording,
+                   self.streamingSessionActive,
+                   self.silenceChunker.ingest(
+                       level: level,
+                       at: ProcessInfo.processInfo.systemUptime,
+                       bufferedSamples: self.recorder.currentSampleCount
+                   ),
+                   let chunk = self.recorder.drainCurrentChunk() {
+                    self.enqueueStreamingChunk(chunk, isFinal: false)
+                }
             }
         }
         recorder.onDeviceConfigurationChanged = { [weak self] in
@@ -501,6 +521,11 @@ public final class AppController {
         processingGeneration &+= 1
         processingTask?.cancel()
         processingTask = nil
+        streamingSessionActive = false
+        streamingGeneration &+= 1
+        streamingQueueTail?.cancel()
+        streamingQueueTail = nil
+        silenceChunker.reset()
         isProcessing = false
         autocomplete.dismiss()
         autocorrect.resetBuffer()
@@ -594,6 +619,21 @@ public final class AppController {
             if settings.autoDuckAudio {
                 ducker.duck()
             }
+            silenceChunker.reset()
+            streamingInsertedCount = 0
+            streamingCombinedRaw.removeAll()
+            streamingCombinedFinal.removeAll()
+            streamingTotalDuration = 0
+            if settings.insertionMode == .sentenceBySentence {
+                streamingSessionActive = true
+                streamingGeneration &+= 1
+                streamingQueueTail?.cancel()
+                streamingQueueTail = nil
+                streamingTarget = AccessibilityBridge.captureFrontmostTarget()
+            } else {
+                streamingSessionActive = false
+                streamingTarget = nil
+            }
             isRecording = true
             lastError = nil
             activity = handsFree ? "Listening (Hands-Free)" : "Listening"
@@ -613,12 +653,24 @@ public final class AppController {
         isRecording = false
         ducker.restore()
 
+        let wasStreaming = streamingSessionActive
+        streamingSessionActive = false
+
         let captured: AudioCaptureResult
         do {
             captured = try recorder.stop()
         } catch {
-            activity = nil
-            pill.hide()
+            if wasStreaming {
+                finalizeStreamingSession(tailChunk: nil)
+            } else {
+                activity = nil
+                pill.hide()
+            }
+            return
+        }
+
+        if wasStreaming {
+            finalizeStreamingSession(tailChunk: captured.durationSeconds >= 0.15 ? captured : nil)
             return
         }
 
@@ -761,6 +813,163 @@ public final class AppController {
                 self.activity = nil
                 self.pill.show(state: .error(error.localizedDescription))
             }
+        }
+    }
+
+    private func enqueueStreamingChunk(_ chunk: AudioCaptureResult, isFinal: Bool) {
+        let activeStreamGen = streamingGeneration
+        let currentSettings = settings
+        let target = streamingTarget ?? AccessibilityBridge.captureFrontmostTarget()
+        let isExcludedApp = AppContextResolver.isExcluded(
+            bundleID: target.bundleID,
+            userExcluded: currentSettings.excludedBundleIDs
+        )
+        let effectiveStyle = AppContextResolver.resolveStyle(
+            defaultStyle: currentSettings.style,
+            appAwareEnabled: currentSettings.appAwareStylesEnabled,
+            customRules: currentSettings.appStyleRules,
+            bundleID: target.bundleID,
+            appName: target.appName
+        )
+        let dictationContext = DictationContext(
+            appName: target.appName,
+            bundleID: target.bundleID,
+            selectedText: nil,
+            screenContext: (currentSettings.includeScreenContext && !isExcludedApp && effectiveStyle != .raw)
+                ? AccessibilityBridge.readScreenContext(targetPID: target.pid)
+                : nil
+        )
+
+        let keychain = self.keychain
+        let processor = self.processor
+        let modelManager = self.modelManager
+        let previousTask = self.streamingQueueTail
+
+        let nextTask = Task { @MainActor [weak self] in
+            if let previousTask {
+                await previousTask.value
+            }
+            guard let self, !Task.isCancelled, self.streamingGeneration == activeStreamGen else { return }
+
+            do {
+                let stt = try ProviderFactory.makeSTT(
+                    settings: currentSettings,
+                    secrets: keychain,
+                    modelManager: modelManager
+                )
+                let result = try await processor.process(
+                    audio: chunk,
+                    settings: currentSettings,
+                    stt: stt,
+                    resolveLLM: {
+                        try ProviderFactory.makeLLM(settings: currentSettings, secrets: keychain)
+                    },
+                    context: dictationContext
+                )
+
+                guard !Task.isCancelled, self.streamingGeneration == activeStreamGen else { return }
+
+                self.streamingTotalDuration += result.durationSeconds
+                let cleaned = result.finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty || result.shouldPressEnter {
+                    let needsLeadingSpace = self.streamingInsertedCount > 0
+                        && !cleaned.isEmpty
+                        && !cleaned.hasPrefix("\n")
+                        && !(cleaned.first.map { ".,!?;:".contains($0) } ?? false)
+                    let toInsert = needsLeadingSpace ? (" " + cleaned) : cleaned
+
+                    let outcome = AccessibilityBridge.insertText(
+                        toInsert,
+                        pressEnter: result.shouldPressEnter,
+                        preserveClipboard: currentSettings.preserveClipboard,
+                        expectedTargetPID: target.pid,
+                        expectedBundleID: target.bundleID
+                    )
+                    if case .copiedOnly(let reason) = outcome {
+                        self.pill.show(state: .notice(reason))
+                    }
+                    if !cleaned.isEmpty {
+                        self.streamingInsertedCount += 1
+                        self.streamingCombinedRaw.append(result.rawTranscript)
+                        self.streamingCombinedFinal.append(cleaned)
+                    }
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.streamingGeneration == activeStreamGen else { return }
+                self.lastError = error.localizedDescription
+                self.pill.show(state: .error(error.localizedDescription))
+            }
+
+            if isFinal {
+                self.commitStreamingHistoryAndFinish(
+                    generation: activeStreamGen,
+                    style: effectiveStyle
+                )
+            }
+        }
+        streamingQueueTail = nextTask
+    }
+
+    private func finalizeStreamingSession(tailChunk: AudioCaptureResult?) {
+        let activeStreamGen = streamingGeneration
+        let target = streamingTarget ?? AccessibilityBridge.captureFrontmostTarget()
+        let effectiveStyle = AppContextResolver.resolveStyle(
+            defaultStyle: settings.style,
+            appAwareEnabled: settings.appAwareStylesEnabled,
+            customRules: settings.appStyleRules,
+            bundleID: target.bundleID,
+            appName: target.appName
+        )
+
+        if let tailChunk {
+            isProcessing = true
+            activity = "Transcribing…"
+            pill.show(state: .transcribing)
+            enqueueStreamingChunk(tailChunk, isFinal: true)
+            return
+        }
+
+        let previousTask = streamingQueueTail
+        if previousTask == nil {
+            commitStreamingHistoryAndFinish(generation: activeStreamGen, style: effectiveStyle)
+            return
+        }
+
+        isProcessing = true
+        activity = "Finishing…"
+        pill.show(state: .transcribing)
+        streamingQueueTail = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self, self.streamingGeneration == activeStreamGen else { return }
+            self.commitStreamingHistoryAndFinish(generation: activeStreamGen, style: effectiveStyle)
+        }
+    }
+
+    private func commitStreamingHistoryAndFinish(generation: UInt64, style: DictationStyle) {
+        guard streamingGeneration == generation else { return }
+        isProcessing = false
+        streamingQueueTail = nil
+        activity = nil
+
+        if !streamingCombinedFinal.isEmpty {
+            let entry = HistoryEntry(
+                rawText: streamingCombinedRaw.joined(separator: " "),
+                finalText: streamingCombinedFinal.joined(separator: " "),
+                style: style,
+                durationSeconds: streamingTotalDuration,
+                wasCommandMode: false
+            )
+            history.insert(entry, at: 0)
+            if history.count > SettingsStore.maxHistoryEntries {
+                history = Array(history.prefix(SettingsStore.maxHistoryEntries))
+            }
+            store.saveHistory(history)
+        }
+
+        if !isRecording {
+            pill.hide()
         }
     }
 

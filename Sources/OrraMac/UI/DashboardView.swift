@@ -460,6 +460,19 @@ private struct StylesTab: View {
                 }
             }
 
+            Section("Insertion Mode") {
+                Picker("Dictation delivery", selection: $controller.settings.insertionMode) {
+                    ForEach(DictationInsertionMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: controller.settings.insertionMode) { _, _ in controller.persistSettings() }
+
+                Text("All at once polishes full context and self-corrections. Sentence by sentence inserts after each ~1.2 s pause — ideal for long hands-free dictation.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Command Mode") {
                 TextField("Wake phrase (e.g. Hey Orra)", text: $controller.settings.wakePhrase)
                     .onChange(of: controller.settings.wakePhrase) { _, _ in controller.persistSettings() }

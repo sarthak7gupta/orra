@@ -56,6 +56,23 @@ public final class AudioRecorder: @unchecked Sendable {
         return isRecordingFlag
     }
 
+    public var currentSampleCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedSamples.count
+    }
+
+    /// Atomically drains the currently buffered 16 kHz PCM samples without stopping the live audio tap.
+    /// Used by sentence-by-sentence dictation mode so speech continues uninterrupted between chunks.
+    public func drainCurrentChunk() -> AudioCaptureResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isRecordingFlag, !capturedSamples.isEmpty else { return nil }
+        let chunk = capturedSamples
+        capturedSamples.removeAll(keepingCapacity: true)
+        return AudioCaptureResult(samples: chunk, sampleRate: 16_000)
+    }
+
     public static func listInputDevices() -> [AudioInputDevice] {
         var propertyAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,
