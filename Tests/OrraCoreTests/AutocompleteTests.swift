@@ -39,13 +39,28 @@ struct AutocompleteTests {
         #expect(AutocompleteEngine.isAppAllowed(bundleID: "com.bank.app", autocompleteSettings: settings, userExcludedBundleIDs: ["com.bank.app"]) == false)
     }
 
-    @Test("shouldTrigger enforces exact 8-char boundary and skips blank trailing lines")
+    @Test("shouldTrigger enforces exact 3-char boundary and skips blank trailing lines")
     func triggerThresholds() {
         let settings = AutocompleteSettings(enabled: true)
-        #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "1234567", autocompleteSettings: settings, userExcludedBundleIDs: []) == false)
-        #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "12345678", autocompleteSettings: settings, userExcludedBundleIDs: []) == true)
+        #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "ab", autocompleteSettings: settings, userExcludedBundleIDs: []) == false)
+        #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "sug", autocompleteSettings: settings, userExcludedBundleIDs: []) == true)
+        #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "sugge", autocompleteSettings: settings, userExcludedBundleIDs: []) == true)
         #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "          ", autocompleteSettings: settings, userExcludedBundleIDs: []) == false)
         #expect(AutocompleteEngine.shouldTrigger(bundleID: "com.apple.mail", prefix: "Let's meet tomorrow\n\n", autocompleteSettings: settings, userExcludedBundleIDs: []) == false)
+    }
+
+    @Test("splitTrailingPartialWord separates half-typed words for BPE-healed base completion")
+    func splitPartialWords() {
+        let mid = AutocompleteEngine.splitTrailingPartialWord("I would like to sugge")
+        #expect(mid?.context == "I would like to ")
+        #expect(mid?.partialWord == "sugge")
+
+        let solo = AutocompleteEngine.splitTrailingPartialWord("sugge")
+        #expect(solo?.context == "")
+        #expect(solo?.partialWord == "sugge")
+
+        #expect(AutocompleteEngine.splitTrailingPartialWord("I would like to ") == nil)
+        #expect(AutocompleteEngine.splitTrailingPartialWord("Hello world.") == nil)
     }
 
     @Test("buildPrompt JSON-isolates untrusted prefix/suffix/target_app and bounds lengths")

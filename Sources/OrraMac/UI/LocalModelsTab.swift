@@ -88,7 +88,7 @@ struct LocalModelsTab: View {
             HStack {
                 Link("Model card ↗", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
                 Spacer()
-                let alreadySelected = speech || (cleanup && completion)
+                let alreadySelected = speech || (model.isBaseCompletionModel ? completion : (cleanup && completion))
                 Group {
                     if ManagedModel.speech.contains(model) {
                         Button("Use") {
@@ -144,19 +144,30 @@ struct LocalModelsTab: View {
     }
 
     private func textModelMenu(_ model: ManagedModel, cleanup: Bool, completion: Bool) -> some View {
-        Menu("Use") {
-            Button("Cleanup & commands") {
-                controller.settings.llmProvider = .managed
-                controller.settings.llmModel = model.id
-                controller.persistSettings()
+        Group {
+            if model.isBaseCompletionModel {
+                Button("Use for Autocomplete") {
+                    controller.settings.autocomplete.provider = .managed
+                    controller.settings.autocomplete.model = model.id
+                    controller.persistSettings()
+                }
+                .disabled(completion)
+            } else {
+                Menu("Use") {
+                    Button("Cleanup & commands") {
+                        controller.settings.llmProvider = .managed
+                        controller.settings.llmModel = model.id
+                        controller.persistSettings()
+                    }
+                    .disabled(cleanup)
+                    Button("Autocomplete") {
+                        controller.settings.autocomplete.provider = .managed
+                        controller.settings.autocomplete.model = model.id
+                        controller.persistSettings()
+                    }
+                    .disabled(completion)
+                }
             }
-            .disabled(cleanup)
-            Button("Autocomplete") {
-                controller.settings.autocomplete.provider = .managed
-                controller.settings.autocomplete.model = model.id
-                controller.persistSettings()
-            }
-            .disabled(completion)
         }
         .fixedSize()
     }

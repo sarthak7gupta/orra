@@ -142,8 +142,38 @@ public enum AutocompleteEngine {
         "com.jetbrains."
     ]
 
-    public static let minimumPrefixCharacters = 8
+    public static let minimumPrefixCharacters = 3
     public static let maxSuggestionCharacters = 140
+
+    /// Splits a trailing half-typed ASCII word (e.g. `"I would like to sugge"` → `("I would like to ", "sugge")`)
+    /// so base-model BPE tokenizers can heal token boundaries cleanly using a prefix grammar.
+    public static func splitTrailingPartialWord(_ prefix: String) -> (context: String, partialWord: String)? {
+        guard let last = prefix.last, last.isASCII, (last.isLetter || last == "'") else {
+            return nil
+        }
+        var idx = prefix.endIndex
+        var count = 0
+        while idx > prefix.startIndex {
+            let prev = prefix.index(before: idx)
+            let ch = prefix[prev]
+            if ch.isASCII && (ch.isLetter || ch == "'") {
+                idx = prev
+                count += 1
+                if count > 24 { return nil }
+            } else {
+                break
+            }
+        }
+        guard count >= 1 else { return nil }
+        // Ensure we are at a word start (beginning of string, whitespace, or opening punctuation).
+        if idx > prefix.startIndex {
+            let before = prefix[prefix.index(before: idx)]
+            guard before.isWhitespace || "([{\"'/-:".contains(before) else {
+                return nil
+            }
+        }
+        return (String(prefix[..<idx]), String(prefix[idx...]))
+    }
 
     public static func isAppAllowed(
         bundleID: String?,

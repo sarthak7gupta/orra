@@ -28,7 +28,19 @@ struct ManagedEngine: STTProvider, LLMProvider {
     func complete(prompt: PromptPair) async throws -> String {
         guard ManagedModel.text.contains(model) else { throw OrraError.localModelMissing("Text model") }
 
-        // Small local 1B models produce far more coherent inline completions from plain-text
+        let modelPath = directory.appendingPathComponent(model.files[0]).path
+
+        // Base completion models (like Qwen 3.5 2B Base) run raw next-token continuation without
+        // chat templates, and use GBNF prefix grammar for exact BPE-healed mid-word completion.
+        if model.isBaseCompletionModel,
+           prompt.maxTokens != nil,
+           let data = prompt.user.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let prefix = json["prefix"] as? String {
+            return try await completeBaseInline(prefix: prefix, maxOut: prompt.maxTokens ?? 32, modelPath: modelPath)
+        }
+
+        // Small local 1B instruct models produce far more coherent inline completions from plain-text
         // Input/Output format than JSON-wrapped prefix objects.
         let effectiveSystem: String
         let effectiveUser: String
@@ -39,10 +51,10 @@ struct ManagedEngine: STTProvider, LLMProvider {
             let trimmedPrefix = String(prefix.suffix(260))
             effectiveSystem = [
                 "You are an inline autocomplete engine. Complete the unfinished text naturally.",
-                "Output ONLY the next 3 to 8 words that continue directly after the text.",
-                "Never repeat words already typed. Never explain. Never write an unrelated sentence. Never use quotes.",
+                "Output ONLY the remaining letters and next 3 to 8 words that continue directly after the text.",
+                "If the text ends mid-word, finish that word first. Never repeat words already typed. Never explain. Never use quotes.",
                 "Example 1:\nInput: Hey Maya, can we move the design \nOutput: review to Friday at 2 PM?",
-                "Example 2:\nInput: Let me know if you want me to \nOutput: send over the updated draft.",
+                "Example 2:\nInput: I would like to sugge\nOutput: st a quick change to the plan.",
                 "Example 3:\nInput: Thanks for sending over the updated \nOutput: spec, I will review it today."
             ].joined(separator: "\n")
             effectiveUser = "Input: \(trimmedPrefix)\nOutput:"
@@ -58,7 +70,7 @@ struct ManagedEngine: STTProvider, LLMProvider {
         defer { try? FileManager.default.removeItem(at: system) }
         let maxOut = prompt.maxTokens ?? 2048
         let ctxSize = prompt.maxTokens != nil ? "2048" : "8192"
-        let args = ["-m", directory.appendingPathComponent(model.files[0]).path,
+        let args = ["-m", modelPath,
                     "-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
                     "--system-prompt-file", system.path, "-f", input.path,
                     "-c", ctxSize, "-n", String(maxOut), "--temp", "0.1"]
@@ -66,6 +78,57 @@ struct ManagedEngine: STTProvider, LLMProvider {
         let marker = " [end of text]"
         if text.hasSuffix(marker) { text.removeLast(marker.count) }
         guard !text.isEmpty else { throw OrraError.decodingError("The local model returned no text.") }
+        return text
+    }
+
+    private func completeBaseInline(prefix: String, maxOut: Int, modelPath: String) async throws -> String {
+        let trimmedPrefix = String(prefix.suffix(360))
+        let partialSplit = AutocompleteEngine.splitTrailingPartialWord(trimmedPrefix)
+        let basePrompt: String
+        let grammar: String
+        if let split = partialSplit {
+            basePrompt = split.context.isEmpty ? " " : split.context
+            let escaped = split.partialWord
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "\\\"")
+            grammar = #"root ::= ""# + escaped + #"" [^\n\r<]*"#
+        } else {
+            basePrompt = trimmedPrefix
+            grammar = #"root ::= [^\n\r<]*"#
+        }
+
+        let input = try Self.temporaryFile(Data(basePrompt.utf8), extension: "txt")
+        defer { try? FileManager.default.removeItem(at: input) }
+        let grammarFile = try Self.temporaryFile(Data(grammar.utf8), extension: "gbnf")
+        defer { try? FileManager.default.removeItem(at: grammarFile) }
+
+        // Cap base-model token budget for snappy inline latency (20-48 tokens is plenty for 1 line).
+        let baseMaxTokens = min(maxOut, 32)
+        let args = [
+            "-m", modelPath,
+            "-no-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
+            "-f", input.path,
+            "--grammar-file", grammarFile.path,
+            "-c", "1024", "-n", String(baseMaxTokens), "--temp", "0.0",
+            "-r", "\n", "-r", "<think>", "-r", "<|endoftext|>", "-r", "<|im_end|>"
+        ]
+        var text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 15)
+        let marker = " [end of text]"
+        if text.hasSuffix(marker) { text.removeLast(marker.count) }
+
+        if let split = partialSplit, text.lowercased().hasPrefix(split.partialWord.lowercased()) {
+            text = String(text.dropFirst(split.partialWord.count))
+        }
+
+        // If the user's prefix is ASCII/Latin, strip any bilingual CJK drift that base models can emit after a sentence.
+        let prefixIsASCII = trimmedPrefix.unicodeScalars.allSatisfy { $0.value < 0x0250 }
+        if prefixIsASCII, let cjkIdx = text.unicodeScalars.firstIndex(where: { $0.value >= 0x2E80 }) {
+            text = String(text[..<cjkIdx]).trimmingCharacters(in: .whitespaces)
+        }
+
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw OrraError.decodingError("The local model returned no text.")
+        }
         return text
     }
 

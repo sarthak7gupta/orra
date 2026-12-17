@@ -6,16 +6,22 @@ import os
 /// supplies a revision and content digests, never paths or executable code.
 public enum ManagedModel: Hashable, Identifiable, Sendable {
     case whisper(LocalWhisperModel)
-    case parakeet, gemma, qwen, llama, mistral
+    case parakeet, qwen35Base, gemma, qwen, llama, mistral
 
     public static let speech: [Self] = [.parakeet] + LocalWhisperModel.allCases.map(Self.whisper)
-    public static let text: [Self] = [.gemma, .qwen, .llama, .mistral]
+    public static let text: [Self] = [.qwen35Base, .gemma, .qwen, .llama, .mistral]
     public static let all = speech + text
+
+    /// Base (non-instruct) next-token completion model optimized for inline Tab autocomplete.
+    public var isBaseCompletionModel: Bool {
+        self == .qwen35Base
+    }
 
     public var id: String {
         switch self {
         case .whisper(let w): w.rawValue
         case .parakeet: "parakeet-tdt-0.6b-v3-int8"
+        case .qwen35Base: "Qwen3.5-2B-Base.i1-Q4_K_M"
         case .gemma: "gemma-3-1b-it-Q4_K_M"
         case .qwen: "qwen2.5-0.5b-instruct-q4_k_m"
         case .llama: "Llama-3.2-1B-Instruct-Q4_K_M"
@@ -27,6 +33,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper(let w): w.displayName
         case .parakeet: "Parakeet TDT v3 · 25 languages · 672 MB"
+        case .qwen35Base: "Qwen 3.5 2B Base (Autocomplete) · 1.27 GB"
         case .gemma: "Gemma 3 1B · 806 MB"
         case .qwen: "Qwen 2.5 0.5B · 491 MB"
         case .llama: "Llama 3.2 1B · 808 MB"
@@ -38,6 +45,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper: "ggerganov/whisper.cpp"
         case .parakeet: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+        case .qwen35Base: "mradermacher/Qwen3.5-2B-Base-i1-GGUF"
         case .gemma: "ggml-org/gemma-3-1b-it-GGUF"
         case .qwen: "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
         case .llama: "bartowski/Llama-3.2-1B-Instruct-GGUF"
