@@ -1,0 +1,204 @@
+[
+  {
+    "id": "chat_free_to",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "Hey, are you free to ",
+    "good_signals": ["talk", "chat", "meet", "hop", "grab", "call", "catch", "jump", "sync"],
+    "bad_signals": ["10:", "20", "100%"]
+  },
+  {
+    "id": "chat_get_back",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "Let me check and get ",
+    "good_signals": ["back to you"],
+    "bad_signals": ["100%", "correct answer", "question:"]
+  },
+  {
+    "id": "chat_late_reply",
+    "app": "Messages",
+    "style": "chat",
+    "prefix": "Sorry for the late ",
+    "good_signals": ["reply", "response"],
+    "bad_signals": ["10", "20"]
+  },
+  {
+    "id": "chat_sounds_good",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "Sounds good, I will ",
+    "good_signals": ["send", "let you know", "take a look", "get", "check", "do", "update", "be there", "see you"],
+    "bad_signals": ["100%", "20"]
+  },
+  {
+    "id": "email_questions",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Please let me know if you have any ",
+    "good_signals": ["questions", "feedback", "thoughts", "concerns"],
+    "bad_signals": ["10", "20"]
+  },
+  {
+    "id": "email_follow_up",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Just wanted to follow up on ",
+    "good_signals": ["this", "our", "the", "my", "your"],
+    "bad_signals": ["2018", "2019", "2020", "previous post"]
+  },
+  {
+    "id": "email_looking_forward",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Looking forward to ",
+    "good_signals": ["hearing", "seeing", "working", "catching", "meeting", "speaking", "talking", "our"],
+    "bad_signals": ["2025", "Dragon", "Chinese New Year"]
+  },
+  {
+    "id": "email_thanks_sending",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Thanks for sending over the ",
+    "good_signals": ["details", "info", "information", "updated", "doc", "file", "link", "notes", "deck", "report", "draft"],
+    "bad_signals": ["2019", "2020", "season schedule"]
+  },
+  {
+    "id": "email_share_the",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Can you please share the ",
+    "good_signals": ["link", "details", "doc", "document", "notes", "file", "slides", "recording", "updated"],
+    "bad_signals": ["2023", "2024", "Bachelor", "academic year"]
+  },
+  {
+    "id": "email_design_review",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Hey Maya, can we move the design ",
+    "good_signals": ["review", "meeting", "sync", "call", "session"],
+    "bad_signals": ["10", "cm"]
+  },
+  {
+    "id": "midword_ques",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Please let me know if you have any ques",
+    "partial_word": "ques",
+    "expected_word_prefixes": ["questions"],
+    "bad_signals": ["itons"]
+  },
+  {
+    "id": "midword_sugge",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "I would like to sugge",
+    "partial_word": "sugge",
+    "expected_word_prefixes": ["suggest"],
+    "bad_signals": ["proper noun", "smart home", "est "]
+  },
+  {
+    "id": "midword_implem",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "I think we should implem",
+    "partial_word": "implem",
+    "expected_word_prefixes": ["implement"],
+    "bad_signals": ["create a new account"]
+  },
+  {
+    "id": "midword_docu",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "Can you send me the docu",
+    "partial_word": "docu",
+    "expected_word_prefixes": ["document", "documentation", "docs"],
+    "bad_signals": ["2019", "2020"]
+  },
+  {
+    "id": "midword_meet",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Let's schedule a meet",
+    "partial_word": "meet",
+    "expected_word_prefixes": ["meeting"],
+    "bad_signals": ["2019", "2020"]
+  },
+  {
+    "id": "midword_resp",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Thanks for the quick resp",
+    "partial_word": "resp",
+    "expected_word_prefixes": ["response"],
+    "bad_signals": ["2019", "2020"]
+  },
+  {
+    "id": "midword_tomorr",
+    "app": "Messages",
+    "style": "chat",
+    "prefix": "See you tomorr",
+    "partial_word": "tomorr",
+    "expected_word_prefixes": ["tomorrow"],
+    "bad_signals": []
+  },
+  {
+    "id": "midword_defini",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "That sounds defini",
+    "partial_word": "defini",
+    "expected_word_prefixes": ["definitely"],
+    "bad_signals": []
+  },
+  {
+    "id": "solo_sugg",
+    "app": "Notes",
+    "style": "notes",
+    "prefix": "sugg",
+    "partial_word": "sugg",
+    "expected_word_prefixes": ["suggest", "suggestion", "suggestions"],
+    "bad_signals": ["100000", "I'm not sure"]
+  },
+  {
+    "id": "multiline_sugg",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "can we make it a bit faster?\n\nsugg",
+    "partial_word": "sugg",
+    "expected_word_prefixes": ["suggest", "suggestion", "suggestions"],
+    "bad_signals": ["I'm not sure", "100000"]
+  },
+  {
+    "id": "notes_action_items",
+    "app": "Notes",
+    "style": "notes",
+    "prefix": "Action items for next ",
+    "good_signals": ["week", "sprint", "meeting", "release", "steps"],
+    "bad_signals": ["2019", "2020", "10"]
+  },
+  {
+    "id": "prompt_explain",
+    "app": "Chrome",
+    "style": "clean",
+    "prefix": "Can you explain how ",
+    "good_signals": ["to", "this", "the", "it"],
+    "bad_signals": ["10", "2019"]
+  },
+  {
+    "id": "work_fix_the",
+    "app": "Slack",
+    "style": "chat",
+    "prefix": "We need to fix the ",
+    "good_signals": ["bug", "issue", "problem", "alignment", "build", "error", "crash", "layout", "performance"],
+    "bad_signals": ["2019", "2020", "10"]
+  },
+  {
+    "id": "email_best_regards",
+    "app": "Mail",
+    "style": "email",
+    "prefix": "Happy to help! Let me know what ",
+    "good_signals": ["you think", "works", "else", "time", "questions"],
+    "bad_signals": ["10", "2019"]
+  }
+]

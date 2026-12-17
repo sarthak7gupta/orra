@@ -66,6 +66,7 @@ public actor LlamaServerClient {
             let prompt: String
             let n_predict: Int
             let temperature: Double
+            let repeat_penalty: Double
             let cache_prompt: Bool
             let stop: [String]
             let grammar: String?
@@ -80,6 +81,7 @@ public actor LlamaServerClient {
                 prompt: prompt,
                 n_predict: maxTokens,
                 temperature: 0.0,
+                repeat_penalty: 1.1,
                 cache_prompt: true,
                 stop: stop,
                 grammar: grammar

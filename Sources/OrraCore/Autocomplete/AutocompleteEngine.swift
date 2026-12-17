@@ -269,6 +269,7 @@ public enum AutocompleteEngine {
 
         struct AutocompletePayload: Encodable {
             let target_app: String?
+            let style: String
             let prefix: String
             let suffix: String
         }
@@ -279,6 +280,7 @@ public enum AutocompleteEngine {
 
         let payload = AutocompletePayload(
             target_app: (cleanApp?.isEmpty == false) ? cleanApp : nil,
+            style: style.rawValue,
             prefix: boundedPrefix,
             suffix: boundedSuffix
         )
