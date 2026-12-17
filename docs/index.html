@@ -1,411 +1,286 @@
-<!DOCTYPE html>
-<html lang="en">
+<!doctype html>
+<html lang="en" data-theme="dark">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Orra — The Native macOS Voice &amp; Autocomplete Layer</title>
-  <meta name="description" content="Ultra-fast, local-first, zero-subscription dictation and context-aware Tab autocomplete for macOS. Native Swift 6. MIT Open Source.">
-  <link rel="icon" type="image/png" href="app-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orra — Voice dictation and autocomplete for Mac</title>
+  <meta name="description" content="Dictate messages, emails and prompts on your Mac. Use on-device speech recognition or bring your own API keys.">
+  <link rel="icon" href="app-icon.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@1&display=swap">
   <link rel="stylesheet" href="site.css">
+  <script>
+    try {
+      if (localStorage.getItem('orra-theme') === 'light') document.documentElement.dataset.theme = 'light';
+    } catch {}
+  </script>
 </head>
-<body>
-  <div class="bg-atmosphere" aria-hidden="true"></div>
-  <div class="bg-grain" aria-hidden="true"></div>
-
-  <header>
-    <div class="nav">
-      <a class="brand" href="#">
-        <img src="app-icon.png" alt="Orra">
-        <span>Orra</span>
-      </a>
-      <nav class="nav-links">
-        <a href="#pipeline">Architecture</a>
-        <a href="#features">Craft</a>
-        <a href="#compare">Compare</a>
-        <a href="#privacy">Privacy</a>
+<body id="top">
+  <header class="site-header">
+    <div class="header-shell">
+      <nav class="nav wrap" aria-label="Main">
+        <a href="#top" class="brand"><img src="app-icon.png" width="36" height="36" alt=""><span class="brand-name">Orra</span></a>
+        <div class="navlinks">
+          <a href="#demo">Demo</a><a href="#features">Features</a><a href="#compare">Compare</a><a href="#privacy">Privacy</a><a href="#security">Security</a>
+        </div>
+        <div class="navend">
+          <button class="theme-toggle" aria-label="Light mode">
+            <svg class="icon sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1 1M18 18l1 1M5 19l1-1M18 6l1-1"/></svg>
+            <svg class="icon moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a8 8 0 0 0 10 10Z"/></svg>
+          </button>
+          <a class="nav-cta" href="https://github.com/sarthak7gupta/orra">GitHub ↗</a>
+        </div>
       </nav>
-      <div class="nav-actions">
-        <a class="btn btn-ghost btn-sm" href="https://github.com/sarthak7gupta/orra" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn btn-primary btn-sm" href="#download">Download</a>
-      </div>
     </div>
   </header>
-
   <main class="frame">
-    <!-- Hero -->
-    <section class="band hero">
-      <div class="kicker-pill">
-        <span class="pulse"></span>
-        <span>v1.0 · macOS 14+ · Native Swift 6 · MIT</span>
-      </div>
-      <h1>Speak to AI.<br><span class="serif-accent">Tab</span> through the rest.</h1>
-      <p class="hero-sub">
-        The ultra-fast, local-first, zero-subscription input layer for macOS.
-        Offline speech recognition, your own LLM keys, and context-aware Tab autocomplete — in one 2.8&nbsp;MB native app.
-      </p>
-      <div class="hero-cta">
-        <a class="btn btn-primary" href="https://github.com/sarthak7gupta/orra/releases/latest">Download for Mac</a>
-        <a class="btn btn-ghost" href="https://github.com/sarthak7gupta/orra" target="_blank" rel="noopener">View Source</a>
-      </div>
-      <div class="spec-bar">
-        <span><strong>2.8 MB</strong> Universal DMG</span>
-        <span><strong>0</strong> Electron / WebViews</span>
-        <span><strong>0</strong> Telemetry</span>
-        <span><strong>Apple Silicon</strong> &amp; Intel</span>
-      </div>
-
-      <!-- Interactive Product Showcase -->
-      <div class="showcase" aria-label="Interactive Orra demo">
-        <div class="showcase-bar">
-          <div class="dots" aria-hidden="true"><span></span><span></span><span></span></div>
-          <div class="scene-tabs" role="tablist">
-            <button class="scene-tab active" data-scene="ai" role="tab">AI Prompt</button>
-            <button class="scene-tab" data-scene="slack" role="tab">Slack</button>
-            <button class="scene-tab" data-scene="mail" role="tab">Mail</button>
-            <button class="scene-tab" data-scene="tab" role="tab">Tab Autocomplete</button>
-          </div>
-          <span class="scene-tag" id="demo-badge">Style: AI Prompt</span>
+    <section class="hero hero-grid wrap">
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="pill-dot"></span> Voice dictation for Mac</span>
+        <h1>Speak freely.<br><em>Tab to finish.</em></h1>
+        <p class="hero-lead" data-fade>Hold Fn to dictate a message, email or prompt. Orra adapts your words to the app you’re in.</p>
+        <div class="actions">
+          <a class="button primary" href="#install">Get Orra for Mac <span aria-hidden="true">↓</span></a>
+          <a class="button outline" href="#demo">Try the demo</a>
         </div>
-        <div class="showcase-stage">
-          <div class="spoken-line" id="demo-spoken"></div>
-          <div class="editor-surface" id="demo-editor"></div>
-          <div class="showcase-foot">
-            <div class="orra-pill">
-              <span class="dot"></span>
-              <span class="bars" id="demo-waves"><i></i><i></i><i></i><i></i><i></i></span>
-              <span id="demo-status">Ready</span>
-            </div>
-            <div style="display:flex;gap:8px;">
-              <button class="btn btn-ghost btn-sm" id="demo-replay">Replay</button>
-              <button class="btn btn-primary btn-sm" id="demo-accept" style="display:none;">Accept Tab ⇥</button>
-            </div>
+        <span class="hero-meta">macOS 14+ · Apple silicon &amp; Intel</span>
+      </div>
+      <section id="demo" aria-label="Interactive writing example" tabindex="-1">
+        <div class="window-bar">
+          <span class="lights" aria-hidden="true"></span>Orra demo
+          <button id="wave-toggle" aria-label="Pause waveform">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <path d="M4 2h3v12H4zM9 2h3v12H9z"/>
+              <path d="M4 2l10 6-10 6z"/>
+            </svg>
+          </button>
+        </div>
+        <div class="wave">
+          <svg viewBox="0 -33 600 216" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="signal" gradientUnits="userSpaceOnUse" x2="600"><stop stop-color="#ffb55e"/><stop offset=".5" stop-color="#ff7355"/><stop offset="1" stop-color="#fc4887"/></linearGradient></defs>
+            <g stroke="url(#signal)" fill="none"><g></g><g></g><g></g></g>
+          </svg>
+          <p>“Hey Maya, um, can we move the design review to Friday at two?”</p>
+        </div>
+        <div class="modes" role="group" aria-label="Choose an example">
+          <button aria-pressed="true">Slack</button><button aria-pressed="false">Mail</button>
+          <button aria-pressed="false">AI prompt</button><button aria-pressed="false">Tab ⇥</button>
+        </div>
+        <div class="result" aria-live="polite">
+          <p>Hey Maya! Can we move the design review to Friday at 2 PM?</p>
+          <p hidden>Hi Maya,<br>Would Friday at 2 PM work for our design review?</p>
+          <p hidden>Draft a message asking Maya to reschedule the design review for Friday at 2 PM.</p>
+          <p hidden>Hey Maya, can we move the design review <span id="ghost">to Friday at 2 PM?</span></p>
+        </div>
+        <button id="accept" hidden>Press Tab or click to accept</button>
+      </section>
+    </section>
+    <div class="specs wrap">
+      <span><b>3 MB</b> Universal DMG</span><span><b>Swift 6</b> Native app</span>
+      <span><b>MIT</b> License</span><span><b>$0</b> Orra license fee</span>
+    </div>
+    <section id="features" class="section wrap">
+      <div class="section-head">
+        <div><span class="kicker">01 / Workflow</span><h2>From voice to <em>cursor.</em></h2></div>
+        <p>Orra runs from your menu bar and writes directly at your cursor.</p>
+      </div>
+      <div class="feature-grid" data-fade>
+        <article class="feature-card">
+          <div class="feature-card-top">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg>
+            Dictation <kbd>Fn</kbd>
           </div>
+          <div class="feature-body"><h3>Keep your hands free</h3><p>Double-tap your shortcut to keep recording. Press Esc to cancel.</p></div>
+        </article>
+        <article class="feature-card">
+          <div class="feature-card-top">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M8 9v11M6 6.5h.1M9 6.5h.1"/></svg>
+            App styles <kbd class="command-key">⌘</kbd>
+          </div>
+          <div class="feature-body"><h3>Match the conversation</h3><p>Set a casual tone for Slack and a more formal one for Mail.</p></div>
+        </article>
+        <article class="feature-card">
+          <div class="feature-card-top">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h6M6 5v14M3 19h6M11 12h8m-4-4 4 4-4 4M22 6v12"/></svg>
+            Autocomplete <kbd>Tab ⇥</kbd>
+          </div>
+          <div class="feature-body"><h3>Finish a sentence</h3><p>Pause for a suggestion. Press Tab to accept it or keep typing to dismiss it.</p></div>
+        </article>
+      </div>
+    </section>
+    <section class="section wrap capability-grid" id="commands">
+      <div class="capability-sticky">
+        <span class="kicker">02 / Command mode</span>
+        <h2>Edit with <em>your voice.</em></h2>
+        <p>Select text and tell Orra what to change. Try a command to see the rewrite.</p>
+        <div class="commands" role="group" aria-label="Example voice commands">
+          <button class="button outline" aria-pressed="true">“Hey Orra, make this shorter.”</button>
+          <button class="button outline" aria-pressed="false">“Hey Orra, turn this into a list.”</button>
+          <button class="button outline" aria-pressed="false">“Hey Orra, make it warmer.”</button>
+        </div>
+      </div>
+      <div class="edit-example" data-fade>
+        <div class="feature-card-top">Selected text</div>
+        <p><mark>Before the design review on Friday, I’d like everyone to take a look at the latest mockups and leave any feedback in the file.</mark></p>
+        <div class="feature-card-top">Rewrite <span aria-hidden="true">↳</span></div>
+        <div class="rewrites" aria-live="polite">
+          <p>Please review and comment on the mockups before Friday’s design review.</p>
+          <ul hidden><li>Open the latest mockups.</li><li>Leave feedback in the file before Friday’s review.</li></ul>
+          <p>Could you take a look at the latest mockups and leave a few notes in the file before Friday’s review? Thanks so much!</p>
         </div>
       </div>
     </section>
-
-    <!-- Architecture / Pipeline -->
-    <section class="band" id="pipeline">
-      <div class="section-meta">
-        <div class="section-meta-left">
-          <span class="mono-tag">01 / Decoupled Pipeline</span>
-          <h2>Local-first STT. <span class="serif-accent">Any</span> model you already own.</h2>
-        </div>
-        <p class="section-desc">
-          Run 100% offline on flights, or pair on-device transcription with Claude, GPT, Gemini, Grok, Groq, or local Ollama — zero vendor lock-in.
-        </p>
+    <section class="section wrap" id="compare">
+      <div class="section-head">
+        <div><span class="kicker">03 / Comparison</span><h2 id="compare-title">How Orra <em>compares.</em></h2></div>
+        <p>Some Electron apps also use cloud services.</p>
       </div>
-      <div class="grid-2">
-        <div class="cell">
-          <span class="cell-num">STAGE 01 · SPEECH-TO-TEXT</span>
-          <h3>Instant Local or Cloud Transcription</h3>
-          <p>Zero-download strictly on-device Apple Speech, one-click Whisper GGML model downloads with SHA-256 verification, or BYOK Groq Whisper, OpenAI, and Gemini Audio.</p>
-          <div class="chips">
-            <span class="chip local">Apple Speech (Offline)</span>
-            <span class="chip local">Local Whisper GGML</span>
-            <span class="chip">Groq Whisper Turbo</span>
-            <span class="chip">OpenAI</span>
-            <span class="chip">Gemini Audio</span>
-            <span class="chip">Custom Endpoint</span>
-          </div>
-        </div>
-        <div class="cell">
-          <span class="cell-num">STAGE 02 · CLEANUP &amp; AUTOCOMPLETE</span>
-          <h3>Ramble-to-Prompt, Command Mode &amp; Tab</h3>
-          <p>Resolve self-corrections automatically, rewrite selected text with <code>"Hey Orra, ..."</code>, or pause typing to accept fast context-aware ghost completions with <code>Tab</code>.</p>
-          <div class="chips">
-            <span class="chip local">Off (Local Regex)</span>
-            <span class="chip local">Ollama / LM Studio</span>
-            <span class="chip">Claude</span>
-            <span class="chip">GPT</span>
-            <span class="chip">Gemini</span>
-            <span class="chip">Grok</span>
-            <span class="chip">Groq</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Craft & Features -->
-    <section class="band" id="features">
-      <div class="section-meta">
-        <div class="section-meta-left">
-          <span class="mono-tag">02 / Native Mac Craft</span>
-          <h2>Engineered to disappear into <span class="serif-accent">macOS</span>.</h2>
-        </div>
-        <p class="section-desc">
-          Built in Swift 6 with CoreGraphics, CoreAudio, AVAudioEngine, and AppKit. Every detail that makes people keep a utility running 24/7.
-        </p>
-      </div>
-      <div class="grid-3">
-        <div class="cell">
-          <span class="cell-num">01</span>
-          <h3>Hold &amp; Hands-Free</h3>
-          <p>Zero-polling <code>CGEventTap</code>. Bind <code>Fn</code>, <code>Right ⌥</code>, or <code>Right ⌘</code>. Double-tap to lock, <code>Esc</code> to cancel, chord-safe.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">02</span>
-          <h3>Tab Autocomplete</h3>
-          <p>Opt-in ghost text anchored below your caret. Dedicated fast-model slot, auto-disabled in IDEs, terminals, and password fields.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">03</span>
-          <h3>Backtrack &amp; Smart Lists</h3>
-          <p>Self-corrections (<em>"at 2, actually 3"</em>) resolve cleanly, and spoken sequences format into crisp bullet points.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">04</span>
-          <h3>App-Aware Styles</h3>
-          <p>Auto-switches between Chat (Slack), Email (Mail), AI Prompt (Cursor/Terminal), and Notes (Obsidian) — with custom rules.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">05</span>
-          <h3>Command Mode</h3>
-          <p>Select text in any app and say <em>"Hey Orra, tighten this."</em> Reads selection via Accessibility without touching your clipboard.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">06</span>
-          <h3>AirPods HFP Protection</h3>
-          <p>Prefers your Built-in Mac Mic (or wired USB mic) over Bluetooth default input so AirPods stay in crisp A2DP stereo.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">07</span>
-          <h3>Clipboard Hygiene</h3>
-          <p>Verified native <code>AXUIElement</code> insertion where supported; fallback <code>⌘V</code> sets <code>TransientType</code> and restores your clipboard.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">08</span>
-          <h3>Crash-Safe Auto-Ducking</h3>
-          <p>Softly lowers system audio while you speak and restores exact volume on stop, quit, or crash — respecting manual changes.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">09</span>
-          <h3>Dictionary &amp; Snippets</h3>
-          <p>Single-pass custom spellings (safe for <code>C++</code>, <code>.env</code>, <code>$</code>), multi-line spoken snippets, and <code>new line</code> / <code>press enter</code>.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Comparison -->
-    <section class="band" id="compare">
-      <div class="section-meta">
-        <div class="section-meta-left">
-          <span class="mono-tag">03 / Comparison</span>
-          <h2>No subscriptions. <span class="serif-accent">No bloat.</span></h2>
-        </div>
-      </div>
-      <div style="overflow-x:auto;">
-        <table class="compare-table">
+      <p class="scroll-hint">Scroll sideways to compare all options →</p>
+      <div class="comparison" role="region" aria-labelledby="compare-title" tabindex="0">
+        <table aria-labelledby="compare-title">
           <thead>
             <tr>
-              <th>Dimension</th>
-              <th class="orra-col">Orra</th>
-              <th>Cloud Subscriptions</th>
-              <th>Electron Wrappers</th>
+              <th scope="col">Feature</th>
+              <th scope="col">Orra</th>
+              <th scope="col">Cloud subscriptions</th>
+              <th scope="col">Electron apps</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td>License &amp; Cost</td>
-              <td class="orra-col"><span class="ok">Free · MIT Open Source</span></td>
-              <td>$12–$15 / month</td>
-              <td>Freemium / Paid</td>
+              <th scope="row">Cost</th>
+              <td>Free. Cloud fees may apply.</td>
+              <td>Recurring plan fee</td>
+              <td>Free or paid, depending on the app</td>
             </tr>
             <tr>
-              <td>Footprint</td>
-              <td class="orra-col">2.8 MB DMG · ~20 MB RAM</td>
-              <td>150+ MB · High RAM</td>
-              <td>120+ MB · 150–200 MB RAM</td>
+              <th scope="row">Footprint</th>
+              <td>3 MB installer, plus optional engines and models</td>
+              <td>Browser or installed client</td>
+              <td>Includes Chromium and Node.js</td>
             </tr>
             <tr>
-              <td>Offline Local STT</td>
-              <td class="orra-col"><span class="ok">✓ Apple Speech + Whisper</span></td>
-              <td><span class="dim">✗ Cloud-only</span></td>
-              <td>Manual CLI setup</td>
+              <th scope="row">Offline speech</th>
+              <td>Apple Speech, Parakeet or Whisper</td>
+              <td>Only with a local mode</td>
+              <td>Depends on the speech engine</td>
             </tr>
             <tr>
-              <td>Multi-Provider BYOK</td>
-              <td class="orra-col"><span class="ok">✓ Claude, GPT, Gemini, Grok, Groq, Ollama</span></td>
-              <td><span class="dim">✗ Locked</span></td>
-              <td>Single vendor</td>
+              <th scope="row">Model choice</th>
+              <td>Use your own API keys or local models</td>
+              <td>Models included in the plan</td>
+              <td>Depends on provider integrations</td>
             </tr>
             <tr>
-              <td>Tab Autocomplete</td>
-              <td class="orra-col"><span class="ok">✓ Built-in (Opt-in)</span></td>
-              <td><span class="dim">✗ Separate paid app</span></td>
-              <td><span class="dim">✗</span></td>
+              <th scope="row">Tab completion</th>
+              <td>Built in, opt-in</td>
+              <td>Varies by service and plan</td>
+              <td>Varies by app</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
-
-    <!-- Privacy -->
-    <section class="band" id="privacy">
-      <div class="section-meta">
-        <div class="section-meta-left">
-          <span class="mono-tag">04 / Security Architecture</span>
-          <h2>Auditable code you can <span class="serif-accent">trust</span>.</h2>
-        </div>
+    <section class="section wrap capability-grid" id="privacy">
+      <div class="capability-sticky">
+        <span class="kicker">04 / Privacy</span>
+        <h2>What stays on <em>your Mac?</em></h2>
+        <p>Choose where to process speech, edits and suggestions independently.</p>
       </div>
-      <div class="grid-4">
-        <div class="cell">
-          <span class="cell-num">SEC 01</span>
-          <h3>Keychain-Only</h3>
-          <p>BYOK keys live strictly in macOS Keychain (<code>SecItem</code>), scoped by origin for custom URLs.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">SEC 02</span>
-          <h3>Fail-Closed AX</h3>
-          <p>Checks role + subrole + PID + <code>CFEqual</code> to skip <code>AXSecureTextField</code> and password managers.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">SEC 03</span>
-          <h3>RAM-Only Audio</h3>
-          <p>16 kHz mono PCM buffered in memory. Zero lingering recordings written to disk.</p>
-        </div>
-        <div class="cell">
-          <span class="cell-num">SEC 04</span>
-          <h3>Prompt Isolation</h3>
-          <p>Untrusted speech, selections, and screen context are strictly JSON-isolated in the user role.</p>
-        </div>
+      <dl data-fade>
+        <dt>On device</dt><dd>Use Apple Speech or install Parakeet or Whisper in Local Models. Add Gemma, Qwen, Llama or Mistral for offline edits and suggestions.</dd>
+        <dt>Cloud services</dt><dd>Speech providers receive audio. Writing providers receive text and any context you enable. Bring your own keys for Groq, OpenAI or Gemini.</dd>
+        <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. It skips terminals and supported password managers.</dd>
+      </dl>
+    </section>
+    <section class="section wrap" id="security">
+      <div class="section-head">
+        <div><span class="kicker">05 / Security architecture</span><h2>How Orra handles <em>your data.</em></h2></div>
+      </div>
+      <div class="safeguards" data-fade>
+        <article>
+          <span class="kicker">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="16" cy="8" r="5"/><path d="m12 11-9 9v1h5v-3h3v-3l3-3M17 7h.1"/></svg>
+            SEC 01
+          </span>
+          <h3>Keychain storage</h3>
+          <p>Orra stores your API keys in macOS Keychain, accessible only while your Mac is unlocked.</p>
+        </article>
+        <article>
+          <span class="kicker">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M8 12l3 3 5-6"/></svg>
+            SEC 02
+          </span>
+          <h3>Focused field checks</h3>
+          <p>Orra skips secure fields and rechecks the app, field and cursor before inserting a suggestion.</p>
+        </article>
+        <article>
+          <span class="kicker">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 10v4"/></svg>
+            SEC 03
+          </span>
+          <h3>Audio handling</h3>
+          <p>Whisper and Parakeet use private temporary audio files. Local text models use temporary prompt files. Orra tries to delete them after each request.</p>
+        </article>
+        <article>
+          <span class="kicker">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H6a2 2 0 0 0-2 2v4l-2 2 2 2v4a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v4l2 2-2 2v4a2 2 0 0 1-2 2h-2M12 7v10"/></svg>
+            SEC 04
+          </span>
+          <h3>Prompt isolation</h3>
+          <p>Orra keeps dictated words, selected text and screen context separate from the model’s system instructions.</p>
+        </article>
       </div>
     </section>
-
-    <!-- Download -->
-    <section class="band cta-band" id="download">
-      <span class="mono-tag">05 / Get Started</span>
-      <h2>Ready in <span class="serif-accent">thirty seconds</span>.</h2>
-      <p>Download the universal macOS 14+ DMG, or compile cleanly from source with Swift 6.</p>
-      <div class="cmd-box">git clone https://github.com/sarthak7gupta/orra.git<br>cd orra &amp;&amp; ./scripts/build-app.sh release &amp;&amp; open dist/Orra.app</div>
-      <div class="hero-cta" style="margin-bottom:0;">
-        <a class="btn btn-primary" href="https://github.com/sarthak7gupta/orra/releases/latest">Download Orra-1.0.0.dmg</a>
-        <a class="btn btn-ghost" href="https://github.com/sarthak7gupta/orra" target="_blank" rel="noopener">Explore Repository</a>
+    <section class="section wrap" id="setup">
+      <div class="section-head">
+        <div><span class="kicker">06 / Quick start</span><h2>Your first <em>dictation.</em></h2></div>
+      </div>
+      <ol class="steps" data-fade>
+        <li><h3>Allow access</h3><p>Open Orra and follow the prompts for Microphone, Accessibility and Input Monitoring.</p></li>
+        <li><h3>Choose a voice engine</h3><p>Start with Apple Speech for on-device dictation. Allow Speech Recognition when prompted.</p></li>
+        <li><h3>Hold, speak, release</h3><p>Open Notes, hold your shortcut and speak. Release to insert the text.</p></li>
+      </ol>
+    </section>
+    <section id="install" class="wrap cta-banner-wrap">
+      <div class="cta-banner">
+          <svg class="cta-waves" viewBox="0 0 1200 420" preserveAspectRatio="none" aria-hidden="true">
+            <g class="cta-flow" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1">
+              <path d="M0 120 Q 300 40 600 120 T 1200 120 T 1800 120 T 2400 120" />
+              <path d="M0 175 Q 300 95 600 175 T 1200 175 T 1800 175 T 2400 175" stroke-opacity="0.7" />
+              <path d="M0 235 Q 300 155 600 235 T 1200 235 T 1800 235 T 2400 235" stroke-opacity="0.55" />
+              <path d="M0 295 Q 300 215 600 295 T 1200 295 T 1800 295 T 2400 295" stroke-opacity="0.4" />
+              <path d="M0 355 Q 300 275 600 355 T 1200 355 T 1800 355 T 2400 355" stroke-opacity="0.28" />
+            </g>
+          </svg>
+          <div class="cta-vignette" aria-hidden="true"></div>
+        <div class="cta-banner-inner">
+          <img src="app-icon.png" alt="" width="82" height="82">
+          <h2 aria-label="Get Orra for Mac">
+            <span class="cta-slot" aria-hidden="true">
+              <span class="cta-slot-item is-current">Get Orra <em>for Mac.</em></span>
+              <span class="cta-slot-item">Dictate <em>a reply.</em></span>
+              <span class="cta-slot-item">Polish <em>a draft.</em></span>
+            </span>
+          </h2>
+          <button id="banner-toggle" aria-label="Pause banner animation">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+              <path d="M4 2h3v12H4zM9 2h3v12H9z"/>
+              <path d="M4 2l10 6-10 6z"/>
+            </svg>
+          </button>
+          <p>macOS 14 or later · Apple silicon &amp; Intel</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/sarthak7gupta/orra/releases">View releases ↗</a>
+            <a class="button btn-cta-ghost" href="https://github.com/sarthak7gupta/orra#build-test--package">Build from source</a>
+          </div>
+        </div>
       </div>
     </section>
   </main>
-
-  <footer>
-    <div style="display:flex;align-items:center;gap:9px;">
-      <img src="app-icon.png" alt="" width="20" height="20" style="border-radius:5px;">
-      <span>Orra · MIT License · Native Swift 6 for macOS</span>
-    </div>
-    <div class="foot-links">
-      <a href="https://github.com/sarthak7gupta/orra" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://github.com/sarthak7gupta/orra/blob/main/LICENSE" target="_blank" rel="noopener">License</a>
-      <a href="https://github.com/sarthak7gupta/orra/blob/main/docs/BRIEF.md" target="_blank" rel="noopener">Brief</a>
-    </div>
+  <footer class="wrap footbottom">
+    <span>© 2026 Orra</span><a href="#top">Back to top ↑</a>
   </footer>
-
-  <script>
-    (function () {
-      const scenes = {
-        ai: {
-          badge: "Style: AI Prompt (Auto)",
-          spoken: '<span class="label">Spoken · fn</span>"uh actually make the sidebar collapsible, wait no keep it open on desktop, and also check why the hover state flickers on Safari"',
-          output: "Update the sidebar layout:\n• Keep the sidebar open by default on desktop viewports\n• Make it collapsible on smaller screens\n• Investigate and fix the hover-state flicker in Safari",
-          isTab: false
-        },
-        slack: {
-          badge: "Style: Chat (Auto)",
-          spoken: '<span class="label">Spoken · fn</span>"hey krzysztof let\'s push the release to 2, actually 3pm today press enter"',
-          output: "Hey Krzysztof — let's push the release to 3pm today ↵",
-          isTab: false
-        },
-        mail: {
-          badge: "Style: Email (Auto)",
-          spoken: '<span class="label">Spoken · fn</span>"hi team new paragraph thanks for reviewing the spec today, we\'re good to ship v1 on friday new paragraph best sarthak"',
-          output: "Hi team,\n\nThanks for reviewing the spec today — we're good to ship v1 on Friday.\n\nBest,\nSarthak",
-          isTab: false
-        },
-        tab: {
-          badge: "Mode: Tab Autocomplete",
-          spoken: '<span class="label">Paused · 320ms</span>Ghost suggestion anchored below caret — press Tab to accept or Esc to dismiss.',
-          prefix: "Hey team, just pushed the v1.0 universal DMG — ",
-          ghost: "let me know if you hit any issues on Intel or Apple Silicon.",
-          isTab: true
-        }
-      };
-
-      const editor = document.getElementById("demo-editor");
-      const spoken = document.getElementById("demo-spoken");
-      const badge = document.getElementById("demo-badge");
-      const waves = document.getElementById("demo-waves");
-      const status = document.getElementById("demo-status");
-      const replayBtn = document.getElementById("demo-replay");
-      const acceptBtn = document.getElementById("demo-accept");
-      const tabs = document.querySelectorAll(".scene-tab");
-
-      let current = "ai";
-      let timer = null;
-      let tabAccepted = false;
-
-      function clearTimer() {
-        if (timer) { clearTimeout(timer); timer = null; }
-      }
-
-      function renderScene(key) {
-        clearTimer();
-        current = key;
-        tabAccepted = false;
-        const s = scenes[key];
-        tabs.forEach(t => t.classList.toggle("active", t.dataset.scene === key));
-        badge.textContent = s.badge;
-        spoken.innerHTML = s.spoken;
-
-        if (s.isTab) {
-          waves.classList.remove("live");
-          replayBtn.style.display = "none";
-          acceptBtn.style.display = "inline-flex";
-          acceptBtn.textContent = "Accept Tab ⇥";
-          status.textContent = "Ghost suggestion ready";
-          editor.innerHTML = s.prefix + '<span class="ghost">' + s.ghost + '</span><span class="keycap">⇥</span>';
-          return;
-        }
-
-        replayBtn.style.display = "inline-flex";
-        acceptBtn.style.display = "none";
-        editor.textContent = "";
-        waves.classList.add("live");
-        status.textContent = "Listening…";
-
-        timer = setTimeout(() => {
-          status.textContent = "Polishing…";
-          timer = setTimeout(() => {
-            waves.classList.remove("live");
-            status.textContent = "Inserted · Clipboard preserved";
-            editor.textContent = s.output;
-          }, 520);
-        }, 720);
-      }
-
-      function acceptTab() {
-        const s = scenes.tab;
-        if (current !== "tab" || tabAccepted) return;
-        tabAccepted = true;
-        editor.textContent = s.prefix + s.ghost;
-        status.textContent = "Accepted via Tab · Direct AX insert";
-        acceptBtn.textContent = "Reset Demo";
-      }
-
-      tabs.forEach(btn => btn.addEventListener("click", () => renderScene(btn.dataset.scene)));
-      replayBtn.addEventListener("click", () => renderScene(current));
-      acceptBtn.addEventListener("click", () => {
-        if (tabAccepted) renderScene("tab");
-        else acceptTab();
-      });
-      document.addEventListener("keydown", (e) => {
-        if (current === "tab" && e.key === "Tab" && !tabAccepted) {
-          e.preventDefault();
-          acceptTab();
-        }
-      });
-
-      renderScene("ai");
-    })();
-  </script>
+  <script src="site.js"></script>
 </body>
 </html>
