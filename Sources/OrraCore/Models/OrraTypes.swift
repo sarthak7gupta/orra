@@ -1,5 +1,21 @@
 import Foundation
 
+public enum TalkTriggerKey: String, CaseIterable, Codable, Sendable, Identifiable {
+    case fnGlobe
+    case rightOption
+    case rightCommand
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fnGlobe: return "Fn / Globe"
+        case .rightOption: return "Right Option (⌥)"
+        case .rightCommand: return "Right Command (⌘)"
+        }
+    }
+}
+
 public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiable {
     case clean
     case email
@@ -73,6 +89,13 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .customOpenAI: return "whisper-1"
         }
     }
+
+    public var requiresAPIKey: Bool {
+        switch self {
+        case .customOpenAI: return false
+        case .groq, .openAI: return true
+        }
+    }
 }
 
 public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -128,7 +151,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .none, .ollama: return false
+        case .none, .ollama, .customOpenAI: return false
         default: return true
         }
     }
@@ -191,6 +214,7 @@ public struct HistoryEntry: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct OrraSettings: Codable, Sendable, Equatable {
+    public var triggerKey: TalkTriggerKey
     public var sttProvider: STTProviderKind
     public var sttModel: String
     public var sttCustomBaseURL: String
@@ -210,6 +234,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var snippets: [SnippetEntry]
 
     public init(
+        triggerKey: TalkTriggerKey = .fnGlobe,
         sttProvider: STTProviderKind = .groq,
         sttModel: String = STTProviderKind.groq.defaultModel,
         sttCustomBaseURL: String = "",
@@ -225,6 +250,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         dictionary: [DictionaryEntry] = [],
         snippets: [SnippetEntry] = []
     ) {
+        self.triggerKey = triggerKey
         self.sttProvider = sttProvider
         self.sttModel = sttModel
         self.sttCustomBaseURL = sttCustomBaseURL
@@ -240,16 +266,65 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.dictionary = dictionary
         self.snippets = snippets
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case triggerKey, sttProvider, sttModel, sttCustomBaseURL
+        case llmProvider, llmModel, llmCustomBaseURL
+        case style, customStylePrompt, language, wakePhrase
+        case preserveClipboard, preferredMicUID, dictionary, snippets
+    }
+
+    /// Forward-compatible decoder: missing keys or unknown enum values fall back to safe defaults
+    /// rather than wiping the user's settings, dictionary, and snippets across app upgrades.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = OrraSettings()
+
+        let rawTrigger = try c.decodeIfPresent(String.self, forKey: .triggerKey)
+        self.triggerKey = rawTrigger.flatMap(TalkTriggerKey.init(rawValue:)) ?? defaults.triggerKey
+
+        let rawSTT = try c.decodeIfPresent(String.self, forKey: .sttProvider)
+        self.sttProvider = rawSTT.flatMap(STTProviderKind.init(rawValue:)) ?? defaults.sttProvider
+        self.sttModel = try c.decodeIfPresent(String.self, forKey: .sttModel) ?? self.sttProvider.defaultModel
+        self.sttCustomBaseURL = try c.decodeIfPresent(String.self, forKey: .sttCustomBaseURL) ?? defaults.sttCustomBaseURL
+
+        let rawLLM = try c.decodeIfPresent(String.self, forKey: .llmProvider)
+        self.llmProvider = rawLLM.flatMap(LLMProviderKind.init(rawValue:)) ?? defaults.llmProvider
+        self.llmModel = try c.decodeIfPresent(String.self, forKey: .llmModel) ?? self.llmProvider.defaultModel
+        self.llmCustomBaseURL = try c.decodeIfPresent(String.self, forKey: .llmCustomBaseURL) ?? defaults.llmCustomBaseURL
+
+        let rawStyle = try c.decodeIfPresent(String.self, forKey: .style)
+        self.style = rawStyle.flatMap(DictationStyle.init(rawValue:)) ?? defaults.style
+        self.customStylePrompt = try c.decodeIfPresent(String.self, forKey: .customStylePrompt) ?? defaults.customStylePrompt
+        self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? defaults.language
+        self.wakePhrase = try c.decodeIfPresent(String.self, forKey: .wakePhrase) ?? defaults.wakePhrase
+        self.preserveClipboard = try c.decodeIfPresent(Bool.self, forKey: .preserveClipboard) ?? defaults.preserveClipboard
+        self.preferredMicUID = try c.decodeIfPresent(String.self, forKey: .preferredMicUID) ?? defaults.preferredMicUID
+        self.dictionary = try c.decodeIfPresent([DictionaryEntry].self, forKey: .dictionary) ?? defaults.dictionary
+        self.snippets = try c.decodeIfPresent([SnippetEntry].self, forKey: .snippets) ?? defaults.snippets
+    }
 }
 
 public struct AudioCaptureResult: Sendable {
-    public let wavData: Data
+    public let samples: [Int16]
+    public let sampleRate: UInt32
     public let durationSeconds: Double
 
-    public init(wavData: Data, durationSeconds: Double) {
-        self.wavData = wavData
-        self.durationSeconds = durationSeconds
+    public init(samples: [Int16], sampleRate: UInt32 = 16_000, durationSeconds: Double? = nil) {
+        self.samples = samples
+        self.sampleRate = sampleRate
+        self.durationSeconds = durationSeconds ?? (sampleRate > 0 ? Double(samples.count) / Double(sampleRate) : 0)
     }
+
+    /// Lazily encodes 16 kHz mono WAV only for cloud STT adapters; local STT (M2) consumes `samples` directly.
+    public var wavData: Data {
+        WAVEncoder.encode(samples: samples, sampleRate: sampleRate, channels: 1)
+    }
+}
+
+public enum ProcessingStage: Sendable, Equatable {
+    case transcribing
+    case polishing
 }
 
 public struct PipelineResult: Sendable, Equatable {
@@ -274,29 +349,32 @@ public struct PipelineResult: Sendable, Equatable {
     }
 }
 
-public enum OrraError: Error, LocalizedError, Sendable {
+public enum OrraError: Error, LocalizedError, Sendable, Equatable {
     case missingAPIKey(String)
     case invalidEndpoint(String)
     case networkError(String)
     case apiError(statusCode: Int, message: String)
     case audioCaptureFailed(String)
     case emptyAudio
+    case commandModeRequiresLLM
     case decodingError(String)
 
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey(let provider):
-            return "Missing API key for \(provider). Add it in Orra Settings."
-        case .invalidEndpoint(let url):
-            return "Invalid API endpoint: \(url)"
+            return "Missing API key for \(provider). Add it in Providers & Mic."
+        case .invalidEndpoint(let reason):
+            return "Invalid API endpoint: \(reason)"
         case .networkError(let message):
             return "Network error: \(message)"
         case .apiError(let code, let message):
-            return "API error (\(code)): \(message)"
+            return "Provider error (\(code)): \(message)"
         case .audioCaptureFailed(let message):
             return "Audio capture failed: \(message)"
         case .emptyAudio:
             return "No audio captured."
+        case .commandModeRequiresLLM:
+            return "Command Mode requires an AI cleanup provider in Providers & Mic."
         case .decodingError(let message):
             return "Failed to parse API response: \(message)"
         }

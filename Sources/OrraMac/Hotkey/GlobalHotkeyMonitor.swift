@@ -4,21 +4,7 @@ import CoreGraphics
 import Foundation
 import OrraCore
 
-public enum TalkTriggerKey: String, CaseIterable, Codable, Sendable, Identifiable {
-    case fnGlobe
-    case rightOption
-    case rightCommand
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .fnGlobe: return "Fn / Globe"
-        case .rightOption: return "Right Option (⌥)"
-        case .rightCommand: return "Right Command (⌘)"
-        }
-    }
-
+private extension TalkTriggerKey {
     var keyCode: Int64 {
         switch self {
         case .fnGlobe: return Int64(kVK_Function)
@@ -27,44 +13,78 @@ public enum TalkTriggerKey: String, CaseIterable, Codable, Sendable, Identifiabl
         }
     }
 
-    var flagMask: CGEventFlags {
+    /// Checks device-specific modifier bits for Right Option / Right Command so holding
+    /// Left ⌘/⌥ while tapping Right ⌘/⌥ never gets stuck.
+    func isPressed(in flags: CGEventFlags) -> Bool {
         switch self {
-        case .fnGlobe: return .maskSecondaryFn
-        case .rightOption: return .maskAlternate
-        case .rightCommand: return .maskCommand
+        case .fnGlobe:
+            return flags.contains(.maskSecondaryFn)
+        case .rightOption:
+            // NX_DEVICERALTKEYMASK = 0x00000040
+            return (flags.rawValue & UInt64(NX_DEVICERALTKEYMASK)) != 0
+        case .rightCommand:
+            // NX_DEVICERCMDKEYMASK = 0x00000010
+            return (flags.rawValue & UInt64(NX_DEVICERCMDKEYMASK)) != 0
         }
     }
 }
 
 /// Event-driven global hotkey monitor backed by CGEventTap (zero polling).
-/// Handles hold-to-talk, double-tap hands-free lock, chord cancellation (e.g. Fn+Delete),
-/// Escape cancellation, and sleep/screen-lock resets.
-public final class GlobalHotkeyMonitor: @unchecked Sendable {
+/// Uses an active tap (`.defaultTap`) when permitted so Escape is consumed while cancelling
+/// an active recording instead of closing modals in the frontmost app.
+@MainActor
+public final class GlobalHotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var isActiveTap = false
     private var stateMachine = TalkGestureStateMachine()
     private var triggerKey: TalkTriggerKey = .fnGlobe
     private var isTriggerDown = false
     private var doubleTapTimer: DispatchWorkItem?
-    private var observers: [NSObjectProtocol] = []
 
-    public var onAction: (@Sendable (TalkGestureAction) -> Void)?
+    public var onAction: ((TalkGestureAction) -> Void)?
 
     public init(triggerKey: TalkTriggerKey = .fnGlobe) {
         self.triggerKey = triggerKey
     }
 
-    deinit {
-        stop()
+    public static func hasInputMonitoringAccess() -> Bool {
+        CGPreflightListenEventAccess()
+    }
+
+    @discardableResult
+    public static func requestInputMonitoringAccess() -> Bool {
+        CGRequestListenEventAccess()
     }
 
     public func setTriggerKey(_ key: TalkTriggerKey) {
         triggerKey = key
+        resetState()
+    }
+
+    public func enterManualHandsFree() {
+        doubleTapTimer?.cancel()
+        doubleTapTimer = nil
+        stateMachine.enterManualHandsFree()
+    }
+
+    public func resetState() {
+        doubleTapTimer?.cancel()
+        doubleTapTimer = nil
         isTriggerDown = false
         let action = stateMachine.reset()
         if action != .none {
             onAction?(action)
         }
+    }
+
+    /// Silently resets gesture state without emitting `.cancelRecording` (used when AppController
+    /// rejects a start or already cancelled).
+    public func syncIdle() {
+        doubleTapTimer?.cancel()
+        doubleTapTimer = nil
+        isTriggerDown = false
+        _ = stateMachine.reset()
     }
 
     @discardableResult
@@ -76,19 +96,39 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
             (CGEventMask(1) << CGEventType.keyDown.rawValue)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-        guard let tap = CGEvent.tapCreate(
+        let callback: CGEventTapCallBack = { _, type, event, userInfo -> Unmanaged<CGEvent>? in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let monitor = Unmanaged<GlobalHotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
+            let shouldConsume = MainActor.assumeIsolated {
+                monitor.handleEvent(type: type, event: event)
+            }
+            return shouldConsume ? nil : Unmanaged.passUnretained(event)
+        }
+
+        // Prefer `.defaultTap` so Escape can be swallowed when cancelling an active recording;
+        // fall back to `.listenOnly` if only Input Monitoring (not Accessibility) is granted.
+        let tap: CFMachPort
+        if let activeTap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: eventMask,
+            callback: callback,
+            userInfo: selfPtr
+        ) {
+            tap = activeTap
+            isActiveTap = true
+        } else if let listenTap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .listenOnly,
             eventsOfInterest: eventMask,
-            callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
-                guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let monitor = Unmanaged<GlobalHotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
-                monitor.handleEvent(type: type, event: event)
-                return Unmanaged.passUnretained(event)
-            },
+            callback: callback,
             userInfo: selfPtr
-        ) else {
+        ) {
+            tap = listenTap
+            isActiveTap = false
+        } else {
             return false
         }
 
@@ -98,7 +138,6 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
 
         self.eventTap = tap
         self.runLoopSource = source
-        installSystemObservers()
         return true
     }
 
@@ -115,58 +154,29 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
             CFMachPortInvalidate(tap)
             eventTap = nil
         }
-        for observer in observers {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-            DistributedNotificationCenter.default().removeObserver(observer)
-        }
-        observers.removeAll()
+        isActiveTap = false
         isTriggerDown = false
     }
 
-    private func installSystemObservers() {
-        let sleepObs = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.willSleepNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.resetState()
-        }
-        let lockObs = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.screenIsLocked"),
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.resetState()
-        }
-        observers = [sleepObs, lockObs]
-    }
-
-    private func resetState() {
-        doubleTapTimer?.cancel()
-        doubleTapTimer = nil
-        isTriggerDown = false
-        let action = stateMachine.reset()
-        if action != .none {
-            onAction?(action)
-        }
-    }
-
-    private func handleEvent(type: CGEventType, event: CGEvent) {
+    /// Returns `true` if the event should be swallowed (only effective when `isActiveTap == true`).
+    private func handleEvent(type: CGEventType, event: CGEvent) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            // Reset held-key and gesture state so a missed release can never stick the mic on.
+            resetState()
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-            return
+            return false
         }
 
         let now = ProcessInfo.processInfo.systemUptime
 
         if type == .flagsChanged {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-            guard keyCode == triggerKey.keyCode else { return }
+            guard keyCode == triggerKey.keyCode else { return false }
 
-            let isPressed = event.flags.contains(triggerKey.flagMask)
-            guard isPressed != isTriggerDown else { return }
+            let isPressed = triggerKey.isPressed(in: event.flags)
+            guard isPressed != isTriggerDown else { return false }
             isTriggerDown = isPressed
 
             doubleTapTimer?.cancel()
@@ -185,23 +195,27 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
             if action != .none {
                 onAction?(action)
             }
+            return false
         } else if type == .keyDown {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             if keyCode == Int64(kVK_Escape) {
+                let wasActive = stateMachine.state != .idle
                 doubleTapTimer?.cancel()
                 let action = stateMachine.handleEscape()
                 if action != .none {
                     onAction?(action)
                 }
-            } else if isTriggerDown {
-                // Another key pressed while talk key is held (e.g. Fn+Delete) -> cancel chord.
-                doubleTapTimer?.cancel()
+                // Consume Escape only while Orra had an active recording.
+                return isActiveTap && wasActive
+            } else if isTriggerDown || stateMachine.state != .idle {
                 let action = stateMachine.handleOtherKeyDown()
                 if action != .none {
+                    doubleTapTimer?.cancel()
                     onAction?(action)
                 }
             }
         }
+        return false
     }
 
     private func scheduleDoubleTapTimeout() {

@@ -67,7 +67,7 @@ private struct HomeTab: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Orra")
                             .font(.largeTitle.bold())
-                        Text("Hold \(controller.triggerKey.displayName) to talk · Double-tap for hands-free · Esc to cancel")
+                        Text("Hold \(controller.settings.triggerKey.displayName) to talk · Double-tap for hands-free · Esc to cancel")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -85,26 +85,53 @@ private struct HomeTab: View {
                     StatCard(title: "Dictations", value: "\(controller.history.count)")
                 }
 
-                // Permissions checklist
+                // Permissions checklist (3 separate macOS permissions)
                 GroupBox("macOS Permissions") {
                     VStack(alignment: .leading, spacing: 10) {
                         PermissionRow(
                             title: "Microphone",
+                            subtitle: "Capture voice in RAM for transcription",
                             granted: controller.microphoneStatus == .authorized,
-                            actionTitle: "Grant"
+                            actionTitle: controller.microphoneStatus == .denied ? "Open Settings" : "Grant"
                         ) {
                             controller.requestMicrophoneAccess()
                         }
                         Divider()
                         PermissionRow(
-                            title: "Accessibility & Input Monitoring",
-                            granted: controller.accessibilityGranted && controller.hotkeyActive,
-                            actionTitle: "Open Prompt"
+                            title: "Accessibility",
+                            subtitle: "Auto-paste text & read selection in Command Mode",
+                            granted: controller.accessibilityGranted,
+                            actionTitle: "Open Settings"
                         ) {
                             controller.promptAccessibilityAccess()
                         }
+                        Divider()
+                        PermissionRow(
+                            title: "Input Monitoring",
+                            subtitle: "Listen for global \(controller.settings.triggerKey.displayName) hotkey",
+                            granted: controller.inputMonitoringGranted && controller.hotkeyActive,
+                            actionTitle: "Open Settings"
+                        ) {
+                            controller.promptInputMonitoringAccess()
+                        }
                     }
                     .padding(6)
+                }
+
+                if controller.settings.triggerKey == .fnGlobe {
+                    GroupBox("Fn / Globe Key Tip") {
+                        HStack {
+                            Text("For cleanest Fn dictation, set \"Press 🌐 key to\" → \"Do Nothing\" in macOS Keyboard Settings.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Keyboard Settings") {
+                                controller.openSystemSettings(.keyboard)
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(4)
+                    }
                 }
 
                 if let error = controller.lastError {
@@ -121,6 +148,7 @@ private struct HomeTab: View {
         }
         .onAppear {
             controller.refreshPermissions()
+            controller.startHotkeyMonitorIfPossible()
         }
     }
 }
@@ -145,6 +173,7 @@ private struct StatCard: View {
 
 private struct PermissionRow: View {
     let title: String
+    let subtitle: String
     let granted: Bool
     let actionTitle: String
     let action: () -> Void
@@ -153,7 +182,12 @@ private struct PermissionRow: View {
         HStack {
             Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
                 .foregroundStyle(granted ? .green : .orange)
-            Text(title)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             if granted {
                 Text("Enabled")
@@ -196,7 +230,11 @@ private struct HistoryTab: View {
             Divider()
 
             if filtered.isEmpty {
-                ContentUnavailableView("No Dictations Yet", systemImage: "waveform", description: Text("Hold \(controller.triggerKey.displayName) anywhere to dictate."))
+                ContentUnavailableView(
+                    "No Dictations Yet",
+                    systemImage: "waveform",
+                    description: Text("Hold \(controller.settings.triggerKey.displayName) anywhere to dictate.")
+                )
             } else {
                 List(filtered) { entry in
                     VStack(alignment: .leading, spacing: 6) {
@@ -291,9 +329,11 @@ private struct DictionarySnippetsTab: View {
                             TextField("Spoken (e.g. aura)", text: $newSpoken)
                             TextField("Replacement (e.g. Orra)", text: $newReplacement)
                             Button("Add") {
-                                guard !newSpoken.isEmpty, !newReplacement.isEmpty else { return }
+                                let spoken = newSpoken.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let replacement = newReplacement.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !spoken.isEmpty, !replacement.isEmpty else { return }
                                 controller.settings.dictionary.append(
-                                    DictionaryEntry(spoken: newSpoken, replacement: newReplacement)
+                                    DictionaryEntry(spoken: spoken, replacement: replacement)
                                 )
                                 controller.persistSettings()
                                 newSpoken = ""
@@ -325,9 +365,11 @@ private struct DictionarySnippetsTab: View {
                             TextField("Trigger (e.g. my email)", text: $newTrigger)
                             TextField("Expansion", text: $newExpansion)
                             Button("Add") {
-                                guard !newTrigger.isEmpty, !newExpansion.isEmpty else { return }
+                                let trigger = newTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let expansion = newExpansion.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !trigger.isEmpty, !expansion.isEmpty else { return }
                                 controller.settings.snippets.append(
-                                    SnippetEntry(trigger: newTrigger, expansion: newExpansion)
+                                    SnippetEntry(trigger: trigger, expansion: expansion)
                                 )
                                 controller.persistSettings()
                                 newTrigger = ""
@@ -364,15 +406,19 @@ private struct ProvidersMicTab: View {
     @Bindable var controller: AppController
     @State private var sttKeyInput = ""
     @State private var llmKeyInput = ""
+    @State private var sttSavedBadge = false
+    @State private var llmSavedBadge = false
 
     var body: some View {
         Form {
             Section("Hotkey & Clipboard") {
-                Picker("Talk Key", selection: $controller.triggerKey) {
+                Picker("Talk Key", selection: $controller.settings.triggerKey) {
                     ForEach(TalkTriggerKey.allCases) { key in
                         Text(key.displayName).tag(key)
                     }
                 }
+                .onChange(of: controller.settings.triggerKey) { _, _ in controller.persistSettings() }
+
                 Toggle("Preserve clipboard contents after paste", isOn: $controller.settings.preserveClipboard)
                     .onChange(of: controller.settings.preserveClipboard) { _, _ in controller.persistSettings() }
             }
@@ -407,15 +453,24 @@ private struct ProvidersMicTab: View {
                     .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
 
                 if controller.settings.sttProvider == .customOpenAI {
-                    TextField("Base URL", text: $controller.settings.sttCustomBaseURL)
-                        .onChange(of: controller.settings.sttCustomBaseURL) { _, _ in controller.persistSettings() }
+                    TextField("Base URL (https:// or http://localhost)", text: $controller.settings.sttCustomBaseURL)
+                        .onChange(of: controller.settings.sttCustomBaseURL) { _, _ in
+                            controller.persistSettings()
+                            loadKeys()
+                        }
                 }
 
                 HStack {
                     SecureField("API Key (stored in macOS Keychain)", text: $sttKeyInput)
-                    Button("Save Key") {
-                        let account = ProviderFactory.apiKeyAccount(forSTT: controller.settings.sttProvider)
-                        controller.saveAPIKey(sttKeyInput, forAccount: account)
+                    Button(sttSavedBadge ? "Saved ✓" : "Save Key") {
+                        let account = ProviderFactory.apiKeyAccount(
+                            forSTT: controller.settings.sttProvider,
+                            customBaseURL: controller.settings.sttCustomBaseURL
+                        )
+                        if controller.saveAPIKey(sttKeyInput, forAccount: account) {
+                            loadKeys() // Syncs shared accounts (e.g. Groq/OpenAI)
+                            flashSTTSaved()
+                        }
                     }
                 }
             }
@@ -437,16 +492,30 @@ private struct ProvidersMicTab: View {
                         .onChange(of: controller.settings.llmModel) { _, _ in controller.persistSettings() }
 
                     if controller.settings.llmProvider == .customOpenAI {
-                        TextField("Base URL", text: $controller.settings.llmCustomBaseURL)
-                            .onChange(of: controller.settings.llmCustomBaseURL) { _, _ in controller.persistSettings() }
+                        TextField("Base URL (https:// or http://localhost)", text: $controller.settings.llmCustomBaseURL)
+                            .onChange(of: controller.settings.llmCustomBaseURL) { _, _ in
+                                controller.persistSettings()
+                                loadKeys()
+                            }
                     }
 
-                    if controller.settings.llmProvider.requiresAPIKey {
+                    if controller.settings.llmProvider.requiresAPIKey || controller.settings.llmProvider == .customOpenAI {
                         HStack {
-                            SecureField("API Key (stored in macOS Keychain)", text: $llmKeyInput)
-                            Button("Save Key") {
-                                let account = ProviderFactory.apiKeyAccount(forLLM: controller.settings.llmProvider)
-                                controller.saveAPIKey(llmKeyInput, forAccount: account)
+                            SecureField(
+                                controller.settings.llmProvider == .customOpenAI
+                                    ? "API Key (optional for localhost)"
+                                    : "API Key (stored in macOS Keychain)",
+                                text: $llmKeyInput
+                            )
+                            Button(llmSavedBadge ? "Saved ✓" : "Save Key") {
+                                let account = ProviderFactory.apiKeyAccount(
+                                    forLLM: controller.settings.llmProvider,
+                                    customBaseURL: controller.settings.llmCustomBaseURL
+                                )
+                                if controller.saveAPIKey(llmKeyInput, forAccount: account) {
+                                    loadKeys() // Syncs shared accounts (e.g. Groq/OpenAI)
+                                    flashLLMSaved()
+                                }
                             }
                         }
                     }
@@ -461,10 +530,32 @@ private struct ProvidersMicTab: View {
     }
 
     private func loadKeys() {
-        let sttAccount = ProviderFactory.apiKeyAccount(forSTT: controller.settings.sttProvider)
+        let sttAccount = ProviderFactory.apiKeyAccount(
+            forSTT: controller.settings.sttProvider,
+            customBaseURL: controller.settings.sttCustomBaseURL
+        )
         sttKeyInput = controller.apiKey(forAccount: sttAccount)
 
-        let llmAccount = ProviderFactory.apiKeyAccount(forLLM: controller.settings.llmProvider)
+        let llmAccount = ProviderFactory.apiKeyAccount(
+            forLLM: controller.settings.llmProvider,
+            customBaseURL: controller.settings.llmCustomBaseURL
+        )
         llmKeyInput = controller.apiKey(forAccount: llmAccount)
+    }
+
+    private func flashSTTSaved() {
+        sttSavedBadge = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            sttSavedBadge = false
+        }
+    }
+
+    private func flashLLMSaved() {
+        llmSavedBadge = true
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            llmSavedBadge = false
+        }
     }
 }

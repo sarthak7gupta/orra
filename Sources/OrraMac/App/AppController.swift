@@ -4,24 +4,26 @@ import Foundation
 import OrraCore
 import SwiftUI
 
+public enum SystemSettingsPane: String {
+    case microphone = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    case accessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    case inputMonitoring = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    case keyboard = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
+}
+
 @MainActor
 @Observable
 public final class AppController {
     public var settings: OrraSettings
     public var history: [HistoryEntry]
     public var inputDevices: [AudioInputDevice] = []
-    public var triggerKey: TalkTriggerKey = .fnGlobe {
-        didSet {
-            hotkeyMonitor.setTriggerKey(triggerKey)
-            UserDefaults.standard.set(triggerKey.rawValue, forKey: "orra.triggerKey")
-        }
-    }
 
     public var isRecording = false
     public var isProcessing = false
     public var statusText = "Ready"
     public var lastError: String?
     public var accessibilityGranted = false
+    public var inputMonitoringGranted = false
     public var hotkeyActive = false
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
 
@@ -32,55 +34,121 @@ public final class AppController {
     private let pill = FloatingPillController()
     private let hotkeyMonitor = GlobalHotkeyMonitor()
 
-    public init() {
-        self.settings = store.loadSettings()
-        self.history = store.loadHistory()
-        if let savedKey = UserDefaults.standard.string(forKey: "orra.triggerKey"),
-           let parsed = TalkTriggerKey(rawValue: savedKey) {
-            self.triggerKey = parsed
-        }
-        hotkeyMonitor.setTriggerKey(triggerKey)
+    private var processingTask: Task<Void, Never>?
+    private var observers: [NSObjectProtocol] = []
 
-        recorder.onLevelUpdate = { [weak self] level in
+    public init() {
+        let loaded = store.loadSettings()
+        self.settings = loaded
+        self.history = store.loadHistory()
+        hotkeyMonitor.setTriggerKey(loaded.triggerKey)
+
+        recorder.setOnLevelUpdate { [weak self] level in
             Task { @MainActor in
                 self?.pill.updateLevel(level)
             }
         }
 
         hotkeyMonitor.onAction = { [weak self] action in
-            Task { @MainActor in
-                self?.handleGestureAction(action)
-            }
+            self?.handleGestureAction(action)
         }
 
+        installSystemObservers()
         refreshDevices()
         refreshPermissions()
         startHotkeyMonitorIfPossible()
+    }
+
+    // MARK: - System Observers (Registered Independently of Event Tap)
+
+    private func installSystemObservers() {
+        let sleepObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.cancelEverything() }
+        }
+        let resignObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.sessionDidResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.cancelEverything() }
+        }
+        let lockObs = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.cancelEverything() }
+        }
+        let activeObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshPermissions()
+                self?.startHotkeyMonitorIfPossible()
+            }
+        }
+        observers = [sleepObs, resignObs, lockObs, activeObs]
     }
 
     // MARK: - Permissions & Hardware
 
     public func refreshDevices() {
         inputDevices = AudioRecorder.listInputDevices()
+        // If previously preferred mic was unplugged, keep selection clean.
+        if !settings.preferredMicUID.isEmpty,
+           !inputDevices.contains(where: { $0.id == settings.preferredMicUID }) {
+            settings.preferredMicUID = ""
+            persistSettings()
+        }
     }
 
     public func refreshPermissions() {
         accessibilityGranted = AccessibilityBridge.isTrusted(prompt: false)
+        inputMonitoringGranted = GlobalHotkeyMonitor.hasInputMonitoringAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     }
 
     public func requestMicrophoneAccess() {
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
-            Task { @MainActor in
-                self?.refreshPermissions()
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+                Task { @MainActor in
+                    self?.refreshPermissions()
+                }
             }
+        case .denied, .restricted:
+            openSystemSettings(.microphone)
+        case .authorized:
+            refreshPermissions()
+        @unknown default:
+            openSystemSettings(.microphone)
         }
     }
 
     public func promptAccessibilityAccess() {
         _ = AccessibilityBridge.isTrusted(prompt: true)
+        openSystemSettings(.accessibility)
         refreshPermissions()
         startHotkeyMonitorIfPossible()
+    }
+
+    public func promptInputMonitoringAccess() {
+        _ = GlobalHotkeyMonitor.requestInputMonitoringAccess()
+        openSystemSettings(.inputMonitoring)
+        refreshPermissions()
+        startHotkeyMonitorIfPossible()
+    }
+
+    public func openSystemSettings(_ pane: SystemSettingsPane) {
+        guard let url = URL(string: pane.rawValue) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     public func startHotkeyMonitorIfPossible() {
@@ -90,6 +158,7 @@ public final class AppController {
     // MARK: - Settings & Keychain
 
     public func persistSettings() {
+        hotkeyMonitor.setTriggerKey(settings.triggerKey)
         store.saveSettings(settings)
     }
 
@@ -98,13 +167,16 @@ public final class AppController {
         return keychain.readSecret(forKey: account) ?? ""
     }
 
-    public func saveAPIKey(_ value: String, forAccount account: String) {
-        guard !account.isEmpty else { return }
+    @discardableResult
+    public func saveAPIKey(_ value: String, forAccount account: String) -> Bool {
+        guard !account.isEmpty else { return false }
         do {
             try keychain.save(secret: value, forKey: account)
             lastError = nil
+            return true
         } catch {
             lastError = error.localizedDescription
+            return false
         }
     }
 
@@ -112,10 +184,24 @@ public final class AppController {
 
     public func toggleManualRecording() {
         if isRecording {
+            hotkeyMonitor.syncIdle()
             stopAndTranscribe()
         } else {
-            startRecording(handsFree: true)
+            if startRecording(handsFree: true) {
+                hotkeyMonitor.enterManualHandsFree()
+            }
         }
+    }
+
+    public func cancelEverything() {
+        processingTask?.cancel()
+        processingTask = nil
+        isProcessing = false
+        recorder.cancel()
+        isRecording = false
+        hotkeyMonitor.syncIdle()
+        statusText = "Ready"
+        pill.hide()
     }
 
     private func handleGestureAction(_ action: TalkGestureAction) {
@@ -123,23 +209,53 @@ public final class AppController {
         case .none:
             break
         case .startRecording(let handsFree):
-            startRecording(handsFree: handsFree)
+            if !startRecording(handsFree: handsFree) {
+                hotkeyMonitor.syncIdle()
+            }
+        case .restartRecording:
+            recorder.cancel()
+            isRecording = false
+            if !startRecording(handsFree: false) {
+                hotkeyMonitor.syncIdle()
+            }
         case .lockHandsFree:
+            guard isRecording else {
+                hotkeyMonitor.syncIdle()
+                return
+            }
             pill.show(state: .listening(handsFree: true))
             statusText = "Listening (Hands-Free)"
         case .stopAndTranscribe:
             stopAndTranscribe()
         case .cancelRecording:
-            cancelRecording()
+            cancelEverything()
         }
     }
 
-    private func startRecording(handsFree: Bool) {
-        guard !isRecording, !isProcessing else { return }
+    @discardableResult
+    private func startRecording(handsFree: Bool) -> Bool {
+        guard !isRecording else { return false }
+        if isProcessing {
+            pill.show(state: .notice("Still finishing previous dictation…"))
+            return false
+        }
 
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+        let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        microphoneStatus = micStatus
+        switch micStatus {
+        case .notDetermined:
             requestMicrophoneAccess()
-            return
+            return false
+        case .denied, .restricted:
+            let msg = "Microphone access denied — enable in System Settings."
+            lastError = msg
+            statusText = "Mic denied"
+            pill.show(state: .error(msg))
+            return false
+        case .authorized:
+            break
+        @unknown default:
+            return false
         }
 
         do {
@@ -148,18 +264,13 @@ public final class AppController {
             lastError = nil
             statusText = handsFree ? "Listening (Hands-Free)" : "Listening"
             pill.show(state: .listening(handsFree: handsFree))
+            return true
         } catch {
             lastError = error.localizedDescription
             statusText = "Mic error"
             pill.show(state: .error(error.localizedDescription))
+            return false
         }
-    }
-
-    private func cancelRecording() {
-        recorder.cancel()
-        isRecording = false
-        statusText = "Ready"
-        pill.hide()
     }
 
     private func stopAndTranscribe() {
@@ -183,43 +294,78 @@ public final class AppController {
         }
 
         let currentSettings = settings
-        let selectedText = AccessibilityBridge.readSelectedText()
-        let activeAppName = AccessibilityBridge.frontmostAppName()
+        let target = AccessibilityBridge.captureFrontmostTarget()
+        // Only inspect AX selection when Command Mode is configured (non-empty wake phrase + LLM enabled).
+        let canUseCommandMode = !currentSettings.wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && currentSettings.llmProvider != .none
+            && currentSettings.style != .raw
+        let selectedText = canUseCommandMode ? AccessibilityBridge.readSelectedText() : nil
 
         isProcessing = true
         statusText = "Transcribing…"
         pill.show(state: .transcribing)
 
-        Task { @MainActor [weak self] in
+        let keychain = self.keychain
+        let processor = self.processor
+
+        processingTask?.cancel()
+        processingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 self.isProcessing = false
+                self.processingTask = nil
             }
 
             do {
-                let stt = try ProviderFactory.makeSTT(settings: currentSettings, secrets: self.keychain)
-                let llm = try ProviderFactory.makeLLM(settings: currentSettings, secrets: self.keychain)
+                let stt = try ProviderFactory.makeSTT(settings: currentSettings, secrets: keychain)
 
-                let result = try await self.processor.process(
+                let result = try await processor.process(
                     audio: captured,
                     settings: currentSettings,
                     stt: stt,
-                    llm: llm,
+                    resolveLLM: {
+                        try ProviderFactory.makeLLM(settings: currentSettings, secrets: keychain)
+                    },
                     selectedText: selectedText,
-                    activeAppName: activeAppName
+                    activeAppName: target.appName,
+                    onStage: { [weak self] stage in
+                        Task { @MainActor in
+                            guard let self, self.isProcessing else { return }
+                            switch stage {
+                            case .transcribing:
+                                self.statusText = "Transcribing…"
+                                self.pill.show(state: .transcribing)
+                            case .polishing:
+                                self.statusText = "Polishing…"
+                                self.pill.show(state: .polishing)
+                            }
+                        }
+                    }
                 )
 
-                self.pill.hide()
+                guard !Task.isCancelled else { return }
+
                 self.statusText = "Ready"
                 self.lastError = nil
 
-                guard !result.finalText.isEmpty || result.shouldPressEnter else { return }
+                guard !result.finalText.isEmpty || result.shouldPressEnter else {
+                    self.pill.hide()
+                    return
+                }
 
-                AccessibilityBridge.insertText(
+                let outcome = AccessibilityBridge.insertText(
                     result.finalText,
                     pressEnter: result.shouldPressEnter,
-                    preserveClipboard: currentSettings.preserveClipboard
+                    preserveClipboard: currentSettings.preserveClipboard,
+                    expectedTargetPID: target.pid
                 )
+
+                switch outcome {
+                case .pasted, .nothingToInsert:
+                    self.pill.hide()
+                case .copiedOnly(let reason):
+                    self.pill.show(state: .notice(reason))
+                }
 
                 let entry = HistoryEntry(
                     rawText: result.rawTranscript,
@@ -229,8 +375,15 @@ public final class AppController {
                     wasCommandMode: result.wasCommandMode
                 )
                 self.history.insert(entry, at: 0)
+                if self.history.count > SettingsStore.maxHistoryEntries {
+                    self.history = Array(self.history.prefix(SettingsStore.maxHistoryEntries))
+                }
                 self.store.saveHistory(self.history)
+            } catch is CancellationError {
+                self.statusText = "Ready"
+                self.pill.hide()
             } catch {
+                guard !Task.isCancelled else { return }
                 self.lastError = error.localizedDescription
                 self.statusText = "Error"
                 self.pill.show(state: .error(error.localizedDescription))
@@ -255,7 +408,6 @@ public final class AppController {
     }
 
     public var estimatedMinutesSaved: Int {
-        // Compared against ~45 WPM average typing speed.
         let totalWords = history.reduce(0) { $0 + $1.wordCount }
         let typingMinutes = Double(totalWords) / 45.0
         let speakingMinutes = history.reduce(0.0) { $0 + $1.durationSeconds } / 60.0
@@ -264,6 +416,8 @@ public final class AppController {
 
     public func clearHistory() {
         history.removeAll()
-        store.saveHistory(history)
+        if !store.saveHistory(history) {
+            lastError = "Failed to clear history on disk."
+        }
     }
 }

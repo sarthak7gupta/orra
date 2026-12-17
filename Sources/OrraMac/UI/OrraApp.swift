@@ -5,14 +5,10 @@ import SwiftUI
 @main
 struct OrraApp: App {
     @State private var controller = AppController()
-    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarContent(controller: controller) {
-                NSApp.activate(ignoringOtherApps: true)
-                openWindow(id: "dashboard")
-            }
+            MenuBarContent(controller: controller)
         } label: {
             Image(systemName: controller.isRecording ? "waveform.circle.fill" : "waveform")
         }
@@ -27,7 +23,7 @@ struct OrraApp: App {
 
 private struct MenuBarContent: View {
     @Bindable var controller: AppController
-    let onOpenDashboard: () -> Void
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text("Orra — \(controller.statusText)")
@@ -43,6 +39,12 @@ private struct MenuBarContent: View {
 
         Button(controller.isRecording ? "Stop Dictation" : "Start Dictation") {
             controller.toggleManualRecording()
+        }
+
+        if controller.isRecording || controller.isProcessing {
+            Button("Cancel") {
+                controller.cancelEverything()
+            }
         }
 
         Menu("Style: \(controller.settings.style.displayName)") {
@@ -63,7 +65,8 @@ private struct MenuBarContent: View {
         Divider()
 
         Button("Open Orra…") {
-            onOpenDashboard()
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "dashboard")
         }
         .keyboardShortcut(",", modifiers: .command)
 

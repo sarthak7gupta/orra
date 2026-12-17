@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -14,18 +15,27 @@ public struct AudioInputDevice: Identifiable, Sendable, Equatable {
     }
 }
 
-/// Captures microphone audio into RAM as 16 kHz mono 16-bit PCM WAV.
-/// Zero temporary files written to disk.
+/// Captures microphone audio into RAM as 16 kHz mono 16-bit PCM.
+/// Zero temporary files written to disk; bounded to 10 minutes (~19.2 MB) to prevent unbounded RAM growth.
 public final class AudioRecorder: @unchecked Sendable {
+    /// 10 minutes at 16 kHz mono (~19.2 MB WAV, safely under Groq/OpenAI 25 MB upload limit).
+    public static let maxCapturedSamples = 16_000 * 60 * 10
+
     private let lock = NSLock()
     private var engine: AVAudioEngine?
     private var capturedSamples: [Int16] = []
-    private var startedAt: Date?
     private var isRecordingFlag = false
-
-    public var onLevelUpdate: (@Sendable (Float) -> Void)?
+    private var generation: UInt64 = 0
+    private var lastLevelEmitTime: TimeInterval = 0
+    private var levelCallback: (@Sendable (Float) -> Void)?
 
     public init() {}
+
+    public func setOnLevelUpdate(_ handler: (@Sendable (Float) -> Void)?) {
+        lock.lock()
+        levelCallback = handler
+        lock.unlock()
+    }
 
     public var isRecording: Bool {
         lock.lock()
@@ -80,9 +90,12 @@ public final class AudioRecorder: @unchecked Sendable {
             lock.unlock()
             return
         }
+        generation &+= 1
+        let activeGeneration = generation
         capturedSamples.removeAll(keepingCapacity: true)
-        startedAt = Date()
+        lastLevelEmitTime = 0
         isRecordingFlag = true
+        let callback = levelCallback
         lock.unlock()
 
         let engine = AVAudioEngine()
@@ -92,7 +105,7 @@ public final class AudioRecorder: @unchecked Sendable {
            let matched = Self.listInputDevices().first(where: { $0.id == preferredDeviceUID }),
            let audioUnit = inputNode.audioUnit {
             var devID = matched.deviceID
-            AudioUnitSetProperty(
+            let status = AudioUnitSetProperty(
                 audioUnit,
                 kAudioOutputUnitProperty_CurrentDevice,
                 kAudioUnitScope_Global,
@@ -100,11 +113,14 @@ public final class AudioRecorder: @unchecked Sendable {
                 &devID,
                 UInt32(MemoryLayout<AudioDeviceID>.size)
             )
+            if status != noErr {
+                // Fall back to system default cleanly without crashing.
+            }
         }
 
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            resetState()
+            resetIfGenerationMatches(activeGeneration)
             throw OrraError.audioCaptureFailed("No active microphone input format available.")
         }
 
@@ -114,26 +130,30 @@ public final class AudioRecorder: @unchecked Sendable {
             channels: 1,
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-            resetState()
+            resetIfGenerationMatches(activeGeneration)
             throw OrraError.audioCaptureFailed("Could not create 16 kHz audio converter.")
         }
-
-        let levelCallback = onLevelUpdate
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
             guard let self else { return }
 
-            // Compute RMS level on incoming buffer for waveform UI.
-            if let channelData = buffer.floatChannelData?[0] {
-                let frameLength = Int(buffer.frameLength)
-                var sumSquares: Float = 0
-                for i in 0..<frameLength {
-                    let s = channelData[i]
-                    sumSquares += s * s
+            // Compute RMS efficiently via vDSP and throttle UI updates to ~30 Hz.
+            if let channelData = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+                let now = ProcessInfo.processInfo.systemUptime
+                var shouldEmit = false
+                self.lock.lock()
+                if now - self.lastLevelEmitTime >= (1.0 / 30.0) {
+                    self.lastLevelEmitTime = now
+                    shouldEmit = true
                 }
-                let rms = frameLength > 0 ? sqrt(sumSquares / Float(frameLength)) : 0
-                let normalized = min(1.0, max(0.0, rms * 5.0))
-                levelCallback?(normalized)
+                self.lock.unlock()
+
+                if shouldEmit {
+                    var rms: Float = 0
+                    vDSP_rmsqv(channelData, 1, &rms, vDSP_Length(buffer.frameLength))
+                    let normalized = rms.isFinite ? min(1.0, max(0.0, rms * 5.0)) : 0
+                    callback?(normalized)
+                }
             }
 
             // Convert to 16 kHz mono PCM.
@@ -162,16 +182,19 @@ public final class AudioRecorder: @unchecked Sendable {
             }
 
             let count = Int(converted.frameLength)
-            var int16Chunk = [Int16]()
-            int16Chunk.reserveCapacity(count)
-            for i in 0..<count {
-                let clamped = max(-1.0, min(1.0, floatData[i]))
-                int16Chunk.append(Int16(clamped * Float(Int16.max)))
-            }
+            let floatSlice = Array(UnsafeBufferPointer(start: floatData, count: count))
+            let int16Chunk = WAVEncoder.floatToInt16(floatSlice)
 
             self.lock.lock()
-            if self.isRecordingFlag {
-                self.capturedSamples.append(contentsOf: int16Chunk)
+            if self.isRecordingFlag && self.generation == activeGeneration {
+                let remaining = Self.maxCapturedSamples - self.capturedSamples.count
+                if remaining > 0 {
+                    if int16Chunk.count <= remaining {
+                        self.capturedSamples.append(contentsOf: int16Chunk)
+                    } else {
+                        self.capturedSamples.append(contentsOf: int16Chunk.prefix(remaining))
+                    }
+                }
             }
             self.lock.unlock()
         }
@@ -181,24 +204,34 @@ public final class AudioRecorder: @unchecked Sendable {
             try engine.start()
         } catch {
             inputNode.removeTap(onBus: 0)
-            resetState()
+            resetIfGenerationMatches(activeGeneration)
             throw OrraError.audioCaptureFailed(error.localizedDescription)
         }
 
+        // Re-check under lock: if cancel()/stop() raced while engine.start() was running,
+        // tear down the engine immediately so we never leak a live mic.
         lock.lock()
-        self.engine = engine
+        let stillActive = isRecordingFlag && generation == activeGeneration
+        if stillActive {
+            self.engine = engine
+        }
         lock.unlock()
+
+        if !stillActive {
+            inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
     }
 
     public func stop() throws -> AudioCaptureResult {
         lock.lock()
         let activeEngine = engine
         let samples = capturedSamples
-        let start = startedAt
+        let callback = levelCallback
         engine = nil
         capturedSamples.removeAll(keepingCapacity: false)
-        startedAt = nil
         isRecordingFlag = false
+        generation &+= 1
         lock.unlock()
 
         if let activeEngine {
@@ -206,46 +239,47 @@ public final class AudioRecorder: @unchecked Sendable {
             activeEngine.stop()
         }
 
-        onLevelUpdate?(0)
+        callback?(0)
 
         guard !samples.isEmpty else {
             throw OrraError.emptyAudio
         }
 
-        let duration = start.map { Date().timeIntervalSince($0) } ?? Double(samples.count) / 16_000.0
-        let wav = WAVEncoder.encode(samples: samples, sampleRate: 16_000, channels: 1)
-        return AudioCaptureResult(wavData: wav, durationSeconds: max(0.05, duration))
+        // Derive duration from actual captured 16 kHz samples (excludes engine startup latency).
+        return AudioCaptureResult(samples: samples, sampleRate: 16_000)
     }
 
     public func cancel() {
         lock.lock()
         let activeEngine = engine
+        let callback = levelCallback
         engine = nil
         capturedSamples.removeAll(keepingCapacity: false)
-        startedAt = nil
         isRecordingFlag = false
+        generation &+= 1
         lock.unlock()
 
         if let activeEngine {
             activeEngine.inputNode.removeTap(onBus: 0)
             activeEngine.stop()
         }
-        onLevelUpdate?(0)
+        callback?(0)
     }
 
-    private func resetState() {
+    private func resetIfGenerationMatches(_ targetGeneration: UInt64) {
         lock.lock()
-        engine = nil
-        capturedSamples.removeAll(keepingCapacity: false)
-        startedAt = nil
-        isRecordingFlag = false
+        if generation == targetGeneration {
+            engine = nil
+            capturedSamples.removeAll(keepingCapacity: false)
+            isRecordingFlag = false
+        }
         lock.unlock()
     }
 
     private static func hasInputChannels(_ deviceID: AudioDeviceID) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreamConfiguration,
-            mScope: kAudioDevicePropertyScopeInput,
+            mScope: kAudioObjectPropertyScopeInput,
             mElement: kAudioObjectPropertyElementMain
         )
         var size: UInt32 = 0

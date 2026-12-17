@@ -1,11 +1,12 @@
 import Foundation
 
-/// Persists non-secret Orra settings and local dictation history in ~/Library/Application Support/Orra/.
-/// Secrets (API keys) are NEVER stored here — they live in KeychainStore.
+/// Thread-safe persistence for non-secret Orra settings and local dictation history
+/// in ~/Library/Application Support/Orra/. Secrets live exclusively in KeychainStore.
 public final class SettingsStore: @unchecked Sendable {
+    public static let maxHistoryEntries = 500
+
     private let baseDirectory: URL
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
+    private let lock = NSLock()
 
     public init(baseDirectory: URL? = nil) {
         if let baseDirectory {
@@ -15,47 +16,81 @@ public final class SettingsStore: @unchecked Sendable {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
             self.baseDirectory = appSupport.appendingPathComponent("Orra", isDirectory: true)
         }
-
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        enc.dateEncodingStrategy = .iso8601
-        self.encoder = enc
-
-        let dec = JSONDecoder()
-        dec.dateDecodingStrategy = .iso8601
-        self.decoder = dec
     }
 
     private var settingsURL: URL { baseDirectory.appendingPathComponent("settings.json") }
+    private var corruptSettingsBackupURL: URL { baseDirectory.appendingPathComponent("settings.corrupt.json") }
     private var historyURL: URL { baseDirectory.appendingPathComponent("history.json") }
 
     public func loadSettings() -> OrraSettings {
-        guard let data = try? Data(contentsOf: settingsURL),
-              let decoded = try? decoder.decode(OrraSettings.self, from: data) else {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let data = try? Data(contentsOf: settingsURL) else {
             return OrraSettings()
         }
-        return decoded
+        do {
+            return try makeDecoder().decode(OrraSettings.self, from: data)
+        } catch {
+            // Preserve corrupt file for user recovery before falling back to defaults.
+            try? FileManager.default.removeItem(at: corruptSettingsBackupURL)
+            try? data.write(to: corruptSettingsBackupURL, options: [.atomic])
+            return OrraSettings()
+        }
     }
 
-    public func saveSettings(_ settings: OrraSettings) {
-        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        guard let data = try? encoder.encode(settings) else { return }
-        try? data.write(to: settingsURL, options: [.atomic])
+    @discardableResult
+    public func saveSettings(_ settings: OrraSettings) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+            let data = try makeEncoder().encode(settings)
+            try data.write(to: settingsURL, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
     }
 
     public func loadHistory() -> [HistoryEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+
         guard let data = try? Data(contentsOf: historyURL),
-              let decoded = try? decoder.decode([HistoryEntry].self, from: data) else {
+              let decoded = try? makeDecoder().decode([HistoryEntry].self, from: data) else {
             return []
         }
-        return decoded
+        return Array(decoded.prefix(Self.maxHistoryEntries))
     }
 
-    public func saveHistory(_ history: [HistoryEntry]) {
-        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        // Keep last 500 entries.
-        let capped = Array(history.prefix(500))
-        guard let data = try? encoder.encode(capped) else { return }
-        try? data.write(to: historyURL, options: [.atomic])
+    @discardableResult
+    public func saveHistory(_ history: [HistoryEntry]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+
+        do {
+            try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+            let capped = Array(history.prefix(Self.maxHistoryEntries))
+            let data = try makeEncoder().encode(capped)
+            try data.write(to: historyURL, options: [.atomic])
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func makeEncoder() -> JSONEncoder {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        return enc
+    }
+
+    private func makeDecoder() -> JSONDecoder {
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return dec
     }
 }

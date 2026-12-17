@@ -12,6 +12,62 @@ public protocol LLMProvider: Sendable {
     func complete(prompt: PromptPair) async throws -> String
 }
 
+// MARK: - Endpoint Validation
+
+public enum EndpointValidator {
+    /// Validates and normalizes an API base URL.
+    /// Enforces `https://` for all remote hosts; allows `http://` only for loopback (`localhost`, `127.0.0.1`, `::1`).
+    /// Rejects embedded credentials, query strings, fragments, and non-HTTP(S) schemes like `file://`.
+    public static func validatedBaseURL(_ raw: String) throws -> URL {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+
+        guard !trimmed.isEmpty,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(),
+              !host.isEmpty else {
+            throw OrraError.invalidEndpoint("URL must include a valid scheme and host.")
+        }
+
+        guard components.user == nil, components.password == nil else {
+            throw OrraError.invalidEndpoint("URL must not embed credentials.")
+        }
+
+        guard components.query == nil, components.fragment == nil else {
+            throw OrraError.invalidEndpoint("Base URL must not include query strings or fragments.")
+        }
+
+        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        if scheme == "https" {
+            // Allowed for any host.
+        } else if scheme == "http", isLoopback {
+            // Allowed only for local loopback servers (Ollama, LM Studio, local Whisper).
+        } else {
+            throw OrraError.invalidEndpoint("Remote endpoints must use HTTPS (HTTP is only allowed for localhost).")
+        }
+
+        guard let url = components.url else {
+            throw OrraError.invalidEndpoint("Malformed endpoint URL.")
+        }
+        return url
+    }
+
+    /// Returns a stable origin identifier (e.g. `https://api.example.com:8443`) for scoping custom API keys.
+    public static func originKey(for rawURL: String) -> String? {
+        guard let url = try? validatedBaseURL(rawURL),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased() else {
+            return nil
+        }
+        if let port = url.port {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
+    }
+}
+
 // MARK: - OpenAI-Compatible STT (Groq Whisper, OpenAI, Custom)
 
 public struct OpenAICompatibleSTTProvider: STTProvider {
@@ -21,9 +77,9 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
     private let session: URLSession
 
     public init(baseURL: String, apiKey: String, model: String, session: URLSession = .shared) {
-        self.baseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session
     }
 
@@ -32,9 +88,8 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
         language: String?,
         hintPrompt: String?
     ) async throws -> String {
-        guard let url = URL(string: "\(baseURL)/audio/transcriptions") else {
-            throw OrraError.invalidEndpoint("\(baseURL)/audio/transcriptions")
-        }
+        let base = try EndpointValidator.validatedBaseURL(baseURL)
+        let url = base.appendingPathComponent("audio/transcriptions")
 
         let boundary = "OrraBoundary-\(UUID().uuidString)"
         var request = URLRequest(url: url)
@@ -54,10 +109,10 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
 
         appendField("model", model)
         appendField("response_format", "json")
-        if let language, !language.isEmpty {
+        if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
             appendField("language", language)
         }
-        if let hintPrompt, !hintPrompt.isEmpty {
+        if let hintPrompt = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hintPrompt.isEmpty {
             appendField("prompt", hintPrompt)
         }
 
@@ -70,13 +125,13 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
         request.httpBody = body
 
         let (data, response) = try await perform(request)
-        try validateHTTP(response: response, data: data)
+        try validateHTTP(response: response)
 
         struct WhisperResponse: Decodable { let text: String }
         do {
             return try JSONDecoder().decode(WhisperResponse.self, from: data).text
         } catch {
-            throw OrraError.decodingError(error.localizedDescription)
+            throw OrraError.decodingError("Unexpected transcription payload.")
         }
     }
 
@@ -98,16 +153,15 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
     private let session: URLSession
 
     public init(baseURL: String, apiKey: String, model: String, session: URLSession = .shared) {
-        self.baseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session
     }
 
     public func complete(prompt: PromptPair) async throws -> String {
-        guard let url = URL(string: "\(baseURL)/chat/completions") else {
-            throw OrraError.invalidEndpoint("\(baseURL)/chat/completions")
-        }
+        let base = try EndpointValidator.validatedBaseURL(baseURL)
+        let url = base.appendingPathComponent("chat/completions")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -135,7 +189,7 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
         request.httpBody = try JSONEncoder().encode(payload)
 
         let (data, response) = try await perform(request)
-        try validateHTTP(response: response, data: data)
+        try validateHTTP(response: response)
 
         struct ChatResponse: Decodable {
             struct Choice: Decodable {
@@ -147,14 +201,15 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
 
         do {
             let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
-            guard let text = decoded.choices.first?.message.content else {
+            let trimmed = decoded.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty completion response.")
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed
         } catch let err as OrraError {
             throw err
         } catch {
-            throw OrraError.decodingError(error.localizedDescription)
+            throw OrraError.decodingError("Unexpected chat completion payload.")
         }
     }
 
@@ -181,16 +236,15 @@ public struct AnthropicLLMProvider: LLMProvider {
         model: String,
         session: URLSession = .shared
     ) {
-        self.baseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session
     }
 
     public func complete(prompt: PromptPair) async throws -> String {
-        guard let url = URL(string: "\(baseURL)/messages") else {
-            throw OrraError.invalidEndpoint("\(baseURL)/messages")
-        }
+        let base = try EndpointValidator.validatedBaseURL(baseURL)
+        let url = base.appendingPathComponent("messages")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -223,7 +277,7 @@ public struct AnthropicLLMProvider: LLMProvider {
         } catch {
             throw OrraError.networkError(error.localizedDescription)
         }
-        try validateHTTP(response: response, data: data)
+        try validateHTTP(response: response)
 
         struct AnthropicResponse: Decodable {
             struct ContentBlock: Decodable { let type: String; let text: String? }
@@ -232,15 +286,15 @@ public struct AnthropicLLMProvider: LLMProvider {
 
         do {
             let decoded = try JSONDecoder().decode(AnthropicResponse.self, from: data)
-            let text = decoded.content.compactMap(\.text).joined()
-            guard !text.isEmpty else {
+            let trimmed = decoded.content.compactMap(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty Anthropic response.")
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed
         } catch let err as OrraError {
             throw err
         } catch {
-            throw OrraError.decodingError(error.localizedDescription)
+            throw OrraError.decodingError("Unexpected Anthropic payload.")
         }
     }
 }
@@ -259,16 +313,19 @@ public struct GeminiLLMProvider: LLMProvider {
         model: String,
         session: URLSession = .shared
     ) {
-        self.baseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.session = session
     }
 
     public func complete(prompt: PromptPair) async throws -> String {
-        guard let url = URL(string: "\(baseURL)/models/\(model):generateContent") else {
-            throw OrraError.invalidEndpoint("\(baseURL)/models/\(model):generateContent")
+        let base = try EndpointValidator.validatedBaseURL(baseURL)
+        guard !model.isEmpty,
+              let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            throw OrraError.invalidEndpoint("Invalid Gemini model identifier.")
         }
+        let url = base.appendingPathComponent("models/\(encodedModel):generateContent")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -298,7 +355,7 @@ public struct GeminiLLMProvider: LLMProvider {
         } catch {
             throw OrraError.networkError(error.localizedDescription)
         }
-        try validateHTTP(response: response, data: data)
+        try validateHTTP(response: response)
 
         struct GeminiResponse: Decodable {
             struct Candidate: Decodable {
@@ -313,15 +370,16 @@ public struct GeminiLLMProvider: LLMProvider {
 
         do {
             let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
-            let text = decoded.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? ""
-            guard !text.isEmpty else {
+            let trimmed = (decoded.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty Gemini response.")
             }
-            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed
         } catch let err as OrraError {
             throw err
         } catch {
-            throw OrraError.decodingError(error.localizedDescription)
+            throw OrraError.decodingError("Unexpected Gemini payload.")
         }
     }
 }
@@ -329,15 +387,20 @@ public struct GeminiLLMProvider: LLMProvider {
 // MARK: - Provider Factory & Orchestrator
 
 public enum ProviderFactory {
-    public static func apiKeyAccount(forSTT kind: STTProviderKind) -> String {
+    public static func apiKeyAccount(forSTT kind: STTProviderKind, customBaseURL: String = "") -> String {
         switch kind {
         case .groq: return "api_key_groq"
         case .openAI: return "api_key_openai"
-        case .customOpenAI: return "api_key_custom_stt"
+        case .customOpenAI:
+            let effective = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? kind.defaultBaseURL
+                : customBaseURL
+            let origin = EndpointValidator.originKey(for: effective) ?? "invalid"
+            return "api_key_custom_stt_\(origin)"
         }
     }
 
-    public static func apiKeyAccount(forLLM kind: LLMProviderKind) -> String {
+    public static func apiKeyAccount(forLLM kind: LLMProviderKind, customBaseURL: String = "") -> String {
         switch kind {
         case .none: return ""
         case .groq: return "api_key_groq"
@@ -346,44 +409,67 @@ public enum ProviderFactory {
         case .gemini: return "api_key_gemini"
         case .xAI: return "api_key_xai"
         case .ollama: return "api_key_ollama"
-        case .customOpenAI: return "api_key_custom_llm"
+        case .customOpenAI:
+            let effective = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? kind.defaultBaseURL
+                : customBaseURL
+            let origin = EndpointValidator.originKey(for: effective) ?? "invalid"
+            return "api_key_custom_llm_\(origin)"
         }
     }
 
-    public static func makeSTT(settings: OrraSettings, secrets: SecretStoring) throws -> STTProvider {
-        let keyAccount = apiKeyAccount(forSTT: settings.sttProvider)
+    public static func makeSTT(
+        settings: OrraSettings,
+        secrets: SecretStoring,
+        session: URLSession = .shared
+    ) throws -> STTProvider {
+        let trimmedCustom = settings.sttCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = (settings.sttProvider == .customOpenAI && !trimmedCustom.isEmpty)
+            ? trimmedCustom
+            : settings.sttProvider.defaultBaseURL
+        _ = try EndpointValidator.validatedBaseURL(baseURL)
+
+        let keyAccount = apiKeyAccount(forSTT: settings.sttProvider, customBaseURL: baseURL)
         let key = secrets.readSecret(forKey: keyAccount) ?? ""
-        if settings.sttProvider != .customOpenAI && key.isEmpty {
+        if settings.sttProvider.requiresAPIKey && key.isEmpty {
             throw OrraError.missingAPIKey(settings.sttProvider.displayName)
         }
-        let baseURL = settings.sttProvider == .customOpenAI && !settings.sttCustomBaseURL.isEmpty
-            ? settings.sttCustomBaseURL
-            : settings.sttProvider.defaultBaseURL
-        let model = settings.sttModel.isEmpty ? settings.sttProvider.defaultModel : settings.sttModel
-        return OpenAICompatibleSTTProvider(baseURL: baseURL, apiKey: key, model: model)
+
+        let trimmedModel = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = trimmedModel.isEmpty ? settings.sttProvider.defaultModel : trimmedModel
+        return OpenAICompatibleSTTProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
     }
 
-    public static func makeLLM(settings: OrraSettings, secrets: SecretStoring) throws -> LLMProvider? {
+    public static func makeLLM(
+        settings: OrraSettings,
+        secrets: SecretStoring,
+        session: URLSession = .shared
+    ) throws -> LLMProvider? {
         guard settings.llmProvider != .none else { return nil }
-        let keyAccount = apiKeyAccount(forLLM: settings.llmProvider)
+        let trimmedCustom = settings.llmCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseURL = (settings.llmProvider == .customOpenAI && !trimmedCustom.isEmpty)
+            ? trimmedCustom
+            : settings.llmProvider.defaultBaseURL
+        _ = try EndpointValidator.validatedBaseURL(baseURL)
+
+        let keyAccount = apiKeyAccount(forLLM: settings.llmProvider, customBaseURL: baseURL)
         let key = secrets.readSecret(forKey: keyAccount) ?? ""
         if settings.llmProvider.requiresAPIKey && key.isEmpty {
             throw OrraError.missingAPIKey(settings.llmProvider.displayName)
         }
-        let baseURL = settings.llmProvider == .customOpenAI && !settings.llmCustomBaseURL.isEmpty
-            ? settings.llmCustomBaseURL
-            : settings.llmProvider.defaultBaseURL
-        let model = settings.llmModel.isEmpty ? settings.llmProvider.defaultModel : settings.llmModel
+
+        let trimmedModel = settings.llmModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = trimmedModel.isEmpty ? settings.llmProvider.defaultModel : trimmedModel
 
         switch settings.llmProvider {
         case .none:
             return nil
         case .anthropic:
-            return AnthropicLLMProvider(baseURL: baseURL, apiKey: key, model: model)
+            return AnthropicLLMProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
         case .gemini:
-            return GeminiLLMProvider(baseURL: baseURL, apiKey: key, model: model)
+            return GeminiLLMProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
         case .groq, .openAI, .xAI, .ollama, .customOpenAI:
-            return OpenAICompatibleLLMProvider(baseURL: baseURL, apiKey: key, model: model)
+            return OpenAICompatibleLLMProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
         }
     }
 }
@@ -395,14 +481,17 @@ public struct DictationProcessor: Sendable {
         audio: AudioCaptureResult,
         settings: OrraSettings,
         stt: STTProvider,
-        llm: LLMProvider?,
+        resolveLLM: @Sendable () throws -> LLMProvider?,
         selectedText: String? = nil,
-        activeAppName: String? = nil
+        activeAppName: String? = nil,
+        onStage: (@Sendable (ProcessingStage) -> Void)? = nil
     ) async throws -> PipelineResult {
+        onStage?(.transcribing)
         let hint = TextPipeline.buildSTTHintPrompt(dictionary: settings.dictionary)
+        let trimmedLang = settings.language.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawTranscript = try await stt.transcribe(
             wavData: audio.wavData,
-            language: settings.language.isEmpty ? nil : settings.language,
+            language: trimmedLang.isEmpty ? nil : trimmedLang,
             hintPrompt: hint
         ).trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -416,11 +505,26 @@ public struct DictationProcessor: Sendable {
             )
         }
 
+        // Raw style returns verbatim transcription without LLM rewrite or command interception.
+        if settings.style == .raw {
+            return PipelineResult(
+                rawTranscript: rawTranscript,
+                finalText: rawTranscript,
+                shouldPressEnter: false,
+                wasCommandMode: false,
+                durationSeconds: audio.durationSeconds
+            )
+        }
+
         // Check Command Mode ("Hey Orra, ...")
         if let commandMatch = TextPipeline.detectCommandMode(
             transcript: rawTranscript,
             wakePhrase: settings.wakePhrase
-        ), let llm {
+        ) {
+            guard let llm = try resolveLLM() else {
+                throw OrraError.commandModeRequiresLLM
+            }
+            onStage?(.polishing)
             let prompt = TextPipeline.buildCommandModePrompt(
                 instruction: commandMatch.instruction,
                 selectedText: selectedText,
@@ -440,7 +544,9 @@ public struct DictationProcessor: Sendable {
         let (afterCommands, shouldPressEnter) = TextPipeline.applyVoiceCommands(rawTranscript)
         var processed = afterCommands
 
-        if settings.style != .raw, let llm, !processed.isEmpty {
+        if !processed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let llm = try resolveLLM() {
+            onStage?(.polishing)
             let prompt = TextPipeline.buildCleanupPrompt(
                 transcript: processed,
                 style: settings.style,
@@ -464,12 +570,22 @@ public struct DictationProcessor: Sendable {
     }
 }
 
-private func validateHTTP(response: URLResponse, data: Data) throws {
+/// Maps HTTP status codes to safe, redacted user-facing messages without echoing raw response bodies.
+private func validateHTTP(response: URLResponse) throws {
     guard let http = response as? HTTPURLResponse else {
         throw OrraError.networkError("Invalid HTTP response.")
     }
     guard (200...299).contains(http.statusCode) else {
-        let message = String(data: data, encoding: .utf8)?.prefix(400) ?? "Unknown error"
-        throw OrraError.apiError(statusCode: http.statusCode, message: String(message))
+        let message: String
+        switch http.statusCode {
+        case 400: message = "Bad request — check your model name and settings."
+        case 401, 403: message = "Authentication failed — check your API key."
+        case 404: message = "Endpoint or model not found."
+        case 413: message = "Audio recording is too large for this provider."
+        case 429: message = "Rate limit exceeded — try again shortly."
+        case 500...599: message = "Provider service error — try again shortly."
+        default: message = "Request failed."
+        }
+        throw OrraError.apiError(statusCode: http.statusCode, message: message)
     }
 }

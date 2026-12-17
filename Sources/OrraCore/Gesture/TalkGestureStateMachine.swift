@@ -10,6 +10,8 @@ public enum TalkGestureState: Equatable, Sendable {
 public enum TalkGestureAction: Equatable, Sendable {
     case none
     case startRecording(handsFree: Bool)
+    /// Expired awaiting-second-tap followed immediately by a new press: discard old buffer and start fresh.
+    case restartRecording
     case lockHandsFree
     case stopAndTranscribe
     case cancelRecording
@@ -52,8 +54,9 @@ public struct TalkGestureStateMachine: Sendable {
                 state = .handsFree
                 return .lockHandsFree
             } else {
+                // Window expired before timer fired: discard the old tap recording and start a fresh hold.
                 state = .holding(startedAt: timestamp)
-                return .startRecording(handsFree: false)
+                return .restartRecording
             }
 
         case .handsFree:
@@ -74,7 +77,7 @@ public struct TalkGestureStateMachine: Sendable {
             let heldDuration = timestamp - startedAt
             if heldDuration < tapThreshold {
                 // Short tap: stay in awaitingSecondTap briefly; if no second tap arrives,
-                // caller can cancel the short recording on timeout.
+                // caller cancels the short recording on timeout.
                 state = .awaitingSecondTap(releasedAt: timestamp)
                 return .none
             } else {
@@ -92,7 +95,7 @@ public struct TalkGestureStateMachine: Sendable {
         guard case .awaitingSecondTap(let releasedAt) = state else {
             return .none
         }
-        if timestamp - releasedAt >= doubleTapWindow {
+        if timestamp - releasedAt + 1e-9 >= doubleTapWindow {
             state = .idle
             return .cancelRecording
         }
@@ -100,13 +103,27 @@ public struct TalkGestureStateMachine: Sendable {
     }
 
     /// Called when another key is pressed while the talk key is held (e.g., Fn+Delete).
+    /// Typing while in `.handsFree` does NOT cancel recording.
     public mutating func handleOtherKeyDown() -> TalkGestureAction {
-        guard case .holding = state else {
+        switch state {
+        case .holding:
+            chordCancelledDuringHold = true
+            state = .idle
+            return .cancelRecording
+        case .awaitingSecondTap:
+            // User started typing immediately after a short tap -> cancel pending tap.
+            state = .idle
+            return .cancelRecording
+        case .idle, .handsFree:
             return .none
         }
-        chordCancelledDuringHold = true
-        state = .idle
-        return .cancelRecording
+    }
+
+    /// Enters hands-free state from an external/manual trigger (e.g., Menu Bar button)
+    /// so Escape and sleep/lock cancel manual recordings consistently.
+    public mutating func enterManualHandsFree() {
+        chordCancelledDuringHold = false
+        state = .handsFree
     }
 
     /// Called when Escape is pressed to abort recording.
@@ -121,7 +138,7 @@ public struct TalkGestureStateMachine: Sendable {
         }
     }
 
-    /// Called on system sleep, screen lock, or tap timeout.
+    /// Called on system sleep, screen lock, or tap disablement.
     public mutating func reset() -> TalkGestureAction {
         chordCancelledDuringHold = false
         let wasActive = state != .idle

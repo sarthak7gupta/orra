@@ -6,6 +6,7 @@ public enum PillDisplayState: Equatable {
     case listening(handsFree: Bool)
     case transcribing
     case polishing
+    case notice(String)
     case error(String)
 }
 
@@ -46,15 +47,24 @@ public final class FloatingPillController {
         }
 
         let panel = ensurePanel()
+        let targetWidth: CGFloat
+        switch state {
+        case .error, .notice:
+            targetWidth = 320
+        default:
+            targetWidth = 220
+        }
+        panel.setContentSize(NSSize(width: targetWidth, height: 48))
         positionBottomCenter(panel)
         panel.orderFrontRegardless()
 
-        if case .error = state {
-            autoHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(3.0))
-                guard !Task.isCancelled else { return }
-                self?.hide()
-            }
+        switch state {
+        case .error:
+            scheduleAutoHide(seconds: 3.5)
+        case .notice:
+            scheduleAutoHide(seconds: 2.5)
+        default:
+            break
         }
     }
 
@@ -69,13 +79,21 @@ public final class FloatingPillController {
         panel?.orderOut(nil)
     }
 
+    private func scheduleAutoHide(seconds: Double) {
+        autoHideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
     private func ensurePanel() -> NSPanel {
         if let existing = panel {
             return existing
         }
 
         let pill = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 240, height: 48),
+            contentRect: NSRect(x: 0, y: 0, width: 220, height: 48),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -120,10 +138,10 @@ private struct FloatingPillView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .frame(minWidth: 160, maxWidth: 260, minHeight: 42)
+        .frame(minWidth: 160, maxWidth: 312, minHeight: 42)
         .background(
             Capsule()
-                .fill(Color.black.opacity(0.86))
+                .fill(Color.black.opacity(0.88))
                 .overlay(
                     Capsule()
                         .strokeBorder(borderColor, lineWidth: 1)
@@ -143,6 +161,10 @@ private struct FloatingPillView: View {
             ProgressView()
                 .controlSize(.small)
                 .tint(.white)
+        case .notice:
+            Image(systemName: "doc.on.clipboard.fill")
+                .foregroundStyle(.mint)
+                .font(.system(size: 13))
         case .error:
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.yellow)
@@ -177,7 +199,7 @@ private struct FloatingPillView: View {
             Text("Polishing…")
                 .font(.system(size: 12, weight: .medium))
 
-        case .error(let msg):
+        case .notice(let msg), .error(let msg):
             Text(msg)
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
@@ -192,6 +214,8 @@ private struct FloatingPillView: View {
         switch model.state {
         case .listening(let handsFree):
             return (handsFree ? Color.orange : Color.pink).opacity(0.55)
+        case .notice:
+            return Color.mint.opacity(0.55)
         case .error:
             return Color.yellow.opacity(0.55)
         default:
