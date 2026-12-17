@@ -12,10 +12,12 @@ UNIVERSAL="${UNIVERSAL:-}"
 cd "$ROOT_DIR"
 
 if [ "$BUILD_CONFIG" = "release" ] && [ "${UNIVERSAL:-1}" = "1" ]; then
+    ARCHS="arm64 x86_64" "$ROOT_DIR/scripts/build-engines.sh"
     swift build -c release --arch arm64 --arch x86_64
     BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
     BIN_PATH="$BIN_DIR/OrraMac"
 else
+    "$ROOT_DIR/scripts/build-engines.sh"
     swift build -c "$BUILD_CONFIG"
     BIN_DIR="$(swift build -c "$BUILD_CONFIG" --show-bin-path)"
     BIN_PATH="$BIN_DIR/OrraMac"
@@ -24,6 +26,31 @@ fi
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
+# Ship only the pins. Publish these standalone binaries with the matching DMG.
+[[ "$APP_VERSION" =~ ^[0-9A-Za-z._-]+$ ]] || exit 1
+assets="$ROOT_DIR/dist/engines-$APP_VERSION"
+mkdir -p "$assets"
+manifest="$APP_DIR/Contents/Resources/Engines.plist"
+plutil -create xml1 "$manifest"
+plutil -insert version -string "$APP_VERSION" "$manifest"
+if [ "$SIGNING_IDENTITY" = "-" ]; then
+    plutil -insert local -bool YES "$manifest"
+fi
+plutil -insert files -dictionary "$manifest"
+cp .build/engines/bin/*-LICENSE "$APP_DIR/Contents/Resources/"
+for engine in llama-completion whisper-cli sherpa-onnx-offline; do
+    helper="$assets/$engine"
+    cp ".build/engines/bin/$engine" "$helper"
+    if [ "$SIGNING_IDENTITY" = "-" ]; then
+        codesign --force --sign - "$helper"
+    else
+        codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$helper"
+    fi
+    plutil -insert "files.$engine" -dictionary "$manifest"
+    plutil -insert "files.$engine.sha256" -string "$(shasum -a 256 "$helper" | cut -d' ' -f1)" "$manifest"
+    plutil -insert "files.$engine.size" -integer "$(stat -f %z "$helper")" "$manifest"
+done
+echo "Engine assets for GitHub release v$APP_VERSION: $assets"
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Orra"
 if [ -f "$ROOT_DIR/Packaging/AppIcon.icns" ]; then
     cp "$ROOT_DIR/Packaging/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -65,9 +92,9 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
 EOF
 
 if [ "$SIGNING_IDENTITY" = "-" ]; then
-    codesign --force --deep --sign - "$APP_DIR"
+    codesign --force --sign - "$APP_DIR"
 else
-    codesign --force --deep --options runtime \
+    codesign --force --options runtime \
         --entitlements "$ROOT_DIR/Packaging/entitlements.mac.plist" \
         --sign "$SIGNING_IDENTITY" \
         --timestamp "$APP_DIR"

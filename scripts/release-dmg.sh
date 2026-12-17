@@ -37,6 +37,8 @@ if [ "$SIGNING_IDENTITY" != "-" ]; then
 fi
 
 if [ -n "$NOTARY_PROFILE" ]; then
+    ditto -c -k --keepParent "$ROOT_DIR/dist/engines-$APP_VERSION" "$STAGING_DIR/engines.zip"
+    xcrun notarytool submit "$STAGING_DIR/engines.zip" --keychain-profile "$NOTARY_PROFILE" --wait
     echo "Submitting $DMG_PATH for Apple notarization (profile: $NOTARY_PROFILE)..."
     xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
     xcrun stapler staple "$DMG_PATH"

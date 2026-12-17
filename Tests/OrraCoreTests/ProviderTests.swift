@@ -1,5 +1,6 @@
+import CryptoKit
 import Foundation
-import OrraCore
+@testable import OrraCore
 import Testing
 
 private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
@@ -333,5 +334,104 @@ struct ProviderTests {
             secrets: InMemorySecretStore(secrets: ["api_key_gemini": "gem-123"])
         )
         #expect(geminiSTT is GeminiAudioSTTProvider)
+    }
+}
+
+extension ProviderTests {
+    @Test("Managed installs verify the snapshot, skip unchanged data and replace atomically")
+    func managedLifecycle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let binary = Data("signed helper".utf8)
+        let hash = SHA256.hash(data: binary).map { String(format: "%02x", $0) }.joined()
+        let catalog = EngineCatalog(files: ["llama-completion": .init(sha256: hash, size: Int64(binary.count))],
+                                    source: URL(string: "https://github.com/example/releases/download/v1")!)
+        let manager = LocalModelManager(baseDirectory: root, session: makeStubSession(), catalog: catalog)
+        let revision = String(repeating: "b", count: 40)
+        let file = ManagedModel.gemma.id + ".gguf"
+        let target = root.appendingPathComponent(ManagedModel.gemma.id).appendingPathComponent(file)
+        let old = Data(repeating: 1, count: 1_100_000)
+        let new = Data(repeating: 2, count: old.count)
+        func stub(_ expected: Data, content: Data?, status: Int = 200, engine: Data? = nil) {
+            let hash = SHA256.hash(data: expected).map { String(format: "%02x", $0) }.joined()
+            let metadata = Data("""
+            {"sha":"\(revision)","siblings":[{"rfilename":"\(file)","size":\(expected.count),"blobId":"x","lfs":{"sha256":"\(hash)"}}]}
+            """.utf8)
+            StubURLProtocol.handler = { request in
+                let url = request.url!
+                if url.host == "github.com" {
+                    #expect(url.lastPathComponent == "llama-completion")
+                    return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, try #require(engine))
+                }
+                if url.path.hasPrefix("/api/models/") {
+                    return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, metadata)
+                }
+                #expect(url.path.hasSuffix("/resolve/\(revision)/\(file)"))
+                return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, try #require(content))
+            }
+        }
+        stub(old, content: nil, engine: Data(repeating: 0, count: binary.count))
+        await #expect(throws: OrraError.self) { _ = try await manager.install(.gemma) { _ in } }
+        #expect(!manager.hasEngine(.gemma))
+        stub(old, content: nil, status: 206, engine: binary)
+        await #expect(throws: OrraError.self) { _ = try await manager.install(.gemma) { _ in } }
+        #expect(!manager.hasEngine(.gemma))
+        stub(old, content: old, engine: binary)
+        let first = try await manager.install(.gemma) { _ in }
+        #expect(first && manager.installed(.gemma))
+        #expect(manager.hasEngine(.qwen))
+        let helper = try manager.verifiedEngine(.gemma)
+        try Data(repeating: 1, count: binary.count).write(to: helper)
+        #expect(throws: OrraError.self) { try manager.verifiedEngine(.gemma) }
+        stub(old, content: nil, engine: binary)
+        let repaired = try await manager.install(.gemma) { _ in }
+        #expect(repaired)
+        #expect(try manager.verifiedEngine(.qwen) == helper)
+        stub(old, content: nil)
+        let unchanged = try await manager.install(.gemma) { _ in }
+        #expect(!unchanged)
+        stub(new, content: old)
+        await #expect(throws: OrraError.self) { _ = try await manager.install(.gemma) { _ in } }
+        stub(new, content: new, status: 206)
+        await #expect(throws: OrraError.self) { _ = try await manager.install(.gemma) { _ in } }
+        #expect(try Data(contentsOf: target) == old)
+        stub(new, content: new)
+        let cancelled = Task { try await manager.install(.gemma) { _ in } }
+        cancelled.cancel()
+        await #expect(throws: (any Error).self) { _ = try await cancelled.value }
+        #expect(try Data(contentsOf: target) == old)
+        let updated = try await manager.install(.gemma) { _ in }
+        #expect(updated)
+        #expect(try Data(contentsOf: target) == new)
+        let extra = target.deletingLastPathComponent().appendingPathComponent("personal-notes.txt")
+        try Data("keep".utf8).write(to: extra)
+        #expect(throws: OrraError.self) { try manager.remove(.gemma) }
+        #expect(try Data(contentsOf: extra) == Data("keep".utf8))
+        try FileManager.default.removeItem(at: extra)
+        let other = manager.location(.qwen)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try old.write(to: other.appendingPathComponent(ManagedModel.qwen.files[0]))
+        try manager.remove(.gemma)
+        #expect(!manager.installed(.gemma))
+        #expect(manager.hasEngine(.qwen))
+        try manager.remove(.qwen)
+        #expect(!manager.hasEngine(.gemma))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [".engines"])
+    }
+
+    @Test("Managed providers never interpret model IDs as paths or fall back to cloud")
+    func managedSettings() throws {
+        let store = InMemorySecretStore(secrets: [:])
+        let settings = OrraSettings(sttProvider: .parakeet, llmProvider: .managed, llmModel: "../external")
+        let decoded = try JSONDecoder().decode(OrraSettings.self, from: JSONEncoder().encode(settings))
+        #expect(decoded.sttProvider.isLocal)
+        #expect(!decoded.llmProvider.requiresAPIKey)
+        #expect(throws: OrraError.localModelMissing("../external")) {
+            _ = try ProviderFactory.makeLLM(settings: decoded, secrets: store)
+        }
+        let manager = LocalModelManager(baseDirectory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        #expect(throws: OrraError.localModelMissing(ManagedModel.parakeet.title)) {
+            _ = try ProviderFactory.makeSTT(settings: decoded, secrets: store, modelManager: manager)
+        }
     }
 }

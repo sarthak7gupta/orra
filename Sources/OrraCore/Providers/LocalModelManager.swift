@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Manages one-click download, integrity verification, atomic installation, and deletion
-/// of local Whisper GGML models in ~/Library/Application Support/Orra/Models/.
+/// of local speech and text models in ~/Library/Application Support/Orra/Models/.
 public final class LocalModelManager: @unchecked Sendable {
     public static let minimumModelSizeBytes: Int64 = 1_000_000
 
@@ -13,11 +13,29 @@ public final class LocalModelManager: @unchecked Sendable {
     }
 
     public let modelsDirectory: URL
-    private let session: URLSession
+    let session: URLSession
     private let lock = NSLock()
+    let catalog: EngineCatalog?
+    private var changing = Set<String>()
+
+    func beginChange(_ model: ManagedModel) throws {
+        guard lock.withLock({ changing.insert(model.engine).inserted }) else {
+            throw OrraError.networkError("Another model using this engine is being changed. Try again when it finishes.")
+        }
+    }
+
+    func endChange(_ model: ManagedModel) {
+        _ = lock.withLock { changing.remove(model.engine) }
+    }
+
     private var activeDownloads: [LocalWhisperModel: ActiveDownload] = [:]
 
-    public init(baseDirectory: URL? = nil, session: URLSession = .shared) {
+    public convenience init(baseDirectory: URL? = nil, session: URLSession = .shared) {
+        self.init(baseDirectory: baseDirectory, session: session, catalog: EngineCatalog.load(app: Bundle.main.bundleURL))
+    }
+
+    init(baseDirectory: URL?, session: URLSession, catalog: EngineCatalog?) {
+        self.catalog = catalog
         if let baseDirectory {
             self.modelsDirectory = baseDirectory
         } else {
@@ -47,9 +65,12 @@ public final class LocalModelManager: @unchecked Sendable {
     }
 
     public func deleteModel(_ model: LocalWhisperModel) throws {
+        try beginChange(.whisper(model))
+        defer { endChange(.whisper(model)) }
         let url = modelURL(for: model)
         if FileManager.default.fileExists(atPath: url.path) {
             try FileManager.default.removeItem(at: url)
+            removeUnusedEngine(.whisper(model))
         }
     }
 
@@ -62,6 +83,8 @@ public final class LocalModelManager: @unchecked Sendable {
         onProgress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
+        try beginChange(.whisper(model))
+        defer { endChange(.whisper(model)) }
         let destination = modelURL(for: model)
         let downloadID = UUID()
 
@@ -118,12 +141,10 @@ public final class LocalModelManager: @unchecked Sendable {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while autoreleasepool(invoking: {
-            let chunk = handle.readData(ofLength: 1024 * 1024)
-            if chunk.isEmpty { return false }
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
             hasher.update(data: chunk)
-            return true
-        }) {}
+        }
         let digest = hasher.finalize()
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -231,7 +252,7 @@ public struct LocalWhisperSTTProvider: STTProvider {
             throw OrraError.localModelMissing(modelURL.lastPathComponent)
         }
         guard let resolved = executablePath ?? Self.findWhisperCLI() else {
-            throw OrraError.localRuntimeMissing("Install via `brew install whisper-cpp` or switch to Apple Speech (On-Device).")
+            throw OrraError.localRuntimeMissing("Choose Update in Local Models or switch to Apple Speech.")
         }
         self.modelURL = modelURL
         self.executablePath = resolved
@@ -284,164 +305,144 @@ public struct LocalWhisperSTTProvider: STTProvider {
             args += ["--prompt", hintPrompt]
         }
 
-        let execPath = self.executablePath
-        let timeout = self.timeoutSeconds
-        let processArgs = args
+        let result = try await runLocalEngine(executablePath, args, timeout: timeoutSeconds)
+        return result.replacingOccurrences(of: "[BLANK_AUDIO]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
-        final class ProcessBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var process: Process?
-            private var cancelled = false
-            private var timedOut = false
-
-            var wasCancelled: Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                return cancelled
-            }
-
-            var didTimeout: Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                return timedOut
-            }
-
-            func terminateWithEscalation(_ proc: Process) {
-                guard proc.isRunning else { return }
-                let pid = proc.processIdentifier
-                proc.terminate()
-                // Escalate to SIGKILL after 1s if an unresponsive subprocess ignores SIGTERM.
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
-                    if proc.isRunning && pid > 0 {
-                        kill(pid, SIGKILL)
-                    }
-                }
-            }
-
-            func set(_ proc: Process) {
-                lock.lock()
-                process = proc
-                let shouldTerminate = cancelled || timedOut
-                lock.unlock()
-                if shouldTerminate {
-                    terminateWithEscalation(proc)
-                }
-            }
-
-            func cancel() {
-                lock.lock()
-                cancelled = true
-                let proc = process
-                lock.unlock()
-                if let proc {
-                    terminateWithEscalation(proc)
-                }
-            }
-
-            func markTimeout() {
-                lock.lock()
-                timedOut = true
-                let proc = process
-                lock.unlock()
-                if let proc {
-                    terminateWithEscalation(proc)
+func runLocalEngine(_ execPath: String, _ processArgs: [String], timeout: Double) async throws -> String {
+    try Task.checkCancellation()
+    final class ProcessBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var cancelled = false
+        private var timedOut = false
+        var wasCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+        var didTimeout: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return timedOut
+        }
+        func terminateWithEscalation(_ proc: Process) {
+            guard proc.isRunning else { return }
+            let pid = proc.processIdentifier
+            proc.terminate()
+            // Escalate to SIGKILL after 1s if an unresponsive subprocess ignores SIGTERM.
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                if proc.isRunning && pid > 0 {
+                    kill(pid, SIGKILL)
                 }
             }
         }
-
-        let box = ProcessBox()
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+        func set(_ proc: Process) {
+            lock.lock()
+            process = proc
+            let shouldTerminate = cancelled || timedOut
+            lock.unlock()
+            if shouldTerminate {
+                terminateWithEscalation(proc)
+            }
+        }
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let proc = process
+            lock.unlock()
+            if let proc {
+                terminateWithEscalation(proc)
+            }
+        }
+        func markTimeout() {
+            lock.lock()
+            timedOut = true
+            let proc = process
+            lock.unlock()
+            if let proc {
+                terminateWithEscalation(proc)
+            }
+        }
+    }
+    let box = ProcessBox()
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: execPath)
+                process.arguments = processArgs
+                process.standardInput = FileHandle.nullDevice
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
+                box.set(process)
+                // Drain BOTH stdout and stderr concurrently so pipes can NEVER deadlock at 64 KB.
+                let group = DispatchGroup()
+                final class DataBox: @unchecked Sendable { var data = Data() }
+                let outBox = DataBox()
+                let errBox = DataBox()
+                group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let process = Process()
-                    process.executableURL = URL(fileURLWithPath: execPath)
-                    process.arguments = processArgs
-
-                    let stdoutPipe = Pipe()
-                    let stderrPipe = Pipe()
-                    process.standardOutput = stdoutPipe
-                    process.standardError = stderrPipe
-                    box.set(process)
-
-                    // Drain BOTH stdout and stderr concurrently so pipes can NEVER deadlock at 64 KB.
-                    let group = DispatchGroup()
-                    final class DataBox: @unchecked Sendable { var data = Data() }
-                    let outBox = DataBox()
-                    let errBox = DataBox()
-
-                    group.enter()
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-                        group.leave()
-                    }
-                    group.enter()
-                    DispatchQueue.global(qos: .utility).async {
-                        errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-                        group.leave()
-                    }
-
-                    let watchdog = DispatchWorkItem {
-                        box.markTimeout()
-                    }
-                    DispatchQueue.global(qos: .utility).asyncAfter(
-                        deadline: .now() + timeout,
-                        execute: watchdog
-                    )
-
-                    do {
-                        try process.run()
-                    } catch {
-                        watchdog.cancel()
-                        try? stdoutPipe.fileHandleForWriting.close()
-                        try? stderrPipe.fileHandleForWriting.close()
-                        continuation.resume(throwing: OrraError.localRuntimeMissing(error.localizedDescription))
-                        return
-                    }
-
-                    // Handle cancellation that arrived right before process.run() launched.
-                    if box.wasCancelled || box.didTimeout {
-                        box.terminateWithEscalation(process)
-                    }
-
-                    process.waitUntilExit()
-                    watchdog.cancel()
-                    // Bounded wait so descendants retaining pipe handles can never hang indefinitely.
-                    let waitResult = group.wait(timeout: .now() + 2.0)
-
-                    if box.wasCancelled {
-                        continuation.resume(throwing: CancellationError())
-                        return
-                    }
-
-                    if box.didTimeout {
-                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper timed out."))
-                        return
-                    }
-
-                    // Do not touch outBox/errBox if background pipe readers are still running.
-                    guard waitResult == .success else {
-                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper output pipe timed out."))
-                        return
-                    }
-
-                    guard process.terminationStatus == 0 else {
-                        let stderrTail = (String(data: errBox.data, encoding: .utf8) ?? "")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                            .suffix(120)
-                        let detail = stderrTail.isEmpty ? "exit code \(process.terminationStatus)" : String(stderrTail)
-                        continuation.resume(throwing: OrraError.audioCaptureFailed("Local Whisper failed: \(detail)"))
-                        return
-                    }
-
-                    let raw = (String(data: outBox.data, encoding: .utf8) ?? "")
-                        .replacingOccurrences(of: "[BLANK_AUDIO]", with: "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    continuation.resume(returning: raw)
+                    outBox.data = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
                 }
+                group.enter()
+                DispatchQueue.global(qos: .utility).async {
+                    errBox.data = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+                    group.leave()
+                }
+                let watchdog = DispatchWorkItem {
+                    box.markTimeout()
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(
+                    deadline: .now() + timeout,
+                    execute: watchdog
+                )
+                do {
+                    try process.run()
+                } catch {
+                    watchdog.cancel()
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    continuation.resume(throwing: OrraError.localRuntimeMissing(error.localizedDescription))
+                    return
+                }
+                // Handle cancellation that arrived right before process.run() launched.
+                if box.wasCancelled || box.didTimeout {
+                    box.terminateWithEscalation(process)
+                }
+                process.waitUntilExit()
+                watchdog.cancel()
+                // Bounded wait so descendants retaining pipe handles can never hang indefinitely.
+                let waitResult = group.wait(timeout: .now() + 2.0)
+                if box.wasCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if box.didTimeout {
+                    continuation.resume(throwing: OrraError.audioCaptureFailed("Local inference timed out."))
+                    return
+                }
+                // Do not touch outBox/errBox if background pipe readers are still running.
+                guard waitResult == .success else {
+                    continuation.resume(throwing: OrraError.audioCaptureFailed("Local inference output pipe timed out."))
+                    return
+                }
+                guard process.terminationStatus == 0 else {
+                    // Engine diagnostics can contain prompts or transcripts.
+                    let engine = URL(fileURLWithPath: execPath).lastPathComponent
+                    continuation.resume(throwing: OrraError.localRuntimeMissing("\(engine) exited with status \(process.terminationStatus)."))
+                    return
+                }
+                let raw = (String(data: outBox.data, encoding: .utf8) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                continuation.resume(returning: raw)
             }
-        } onCancel: {
-            box.cancel()
         }
+    } onCancel: {
+        box.cancel()
     }
 }

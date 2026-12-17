@@ -29,15 +29,15 @@ public final class AppController {
     public var hotkeyActive = false
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
     public var speechRecognitionStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
-    public var whisperCLIAvailable = false
     public var launchAtLoginEnabled = false
-    public var modelDownloadProgress: [LocalWhisperModel: Double] = [:]
-    public var downloadedModels: Set<LocalWhisperModel> = []
+    public var modelDownloadProgress: [ManagedModel: Double] = [:]
+    public var downloadedModels: Set<ManagedModel> = []
 
     private let store = SettingsStore()
     private let keychain = KeychainStore()
     public let modelManager = LocalModelManager()
-    private var downloadTokens: [LocalWhisperModel: UUID] = [:]
+    private var modelTasks: [ManagedModel: Task<Void, Never>] = [:]
+    var modelMessages: [ManagedModel: String] = [:]
     private let recorder = AudioRecorder()
     private let ducker = AudioDuckingController()
     private let processor = DictationProcessor()
@@ -95,7 +95,6 @@ public final class AppController {
         refreshDevices()
         refreshPermissions()
         refreshDownloadedModels()
-        refreshWhisperCLIAvailability()
         launchAtLoginEnabled = LaunchAtLoginController.isEnabled
         startHotkeyMonitorIfPossible()
     }
@@ -131,7 +130,7 @@ public final class AppController {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshPermissions()
-                self?.refreshWhisperCLIAvailability()
+                self?.refreshDownloadedModels()
                 self?.launchAtLoginEnabled = LaunchAtLoginController.isEnabled
                 self?.startHotkeyMonitorIfPossible()
             }
@@ -195,58 +194,68 @@ public final class AppController {
 
     // MARK: - Local Model Manager
 
-    public func refreshWhisperCLIAvailability() {
-        whisperCLIAvailable = LocalWhisperSTTProvider.findWhisperCLI() != nil
+    func refreshDownloadedModels() {
+        downloadedModels = Set(ManagedModel.all.filter(modelManager.installed))
     }
 
-    public func refreshDownloadedModels() {
-        downloadedModels = Set(LocalWhisperModel.allCases.filter { modelManager.isDownloaded($0) })
-    }
-
-    public func downloadLocalModel(_ model: LocalWhisperModel) {
-        guard downloadTokens[model] == nil else { return }
+    func installModel(_ model: ManagedModel) {
+        guard modelTasks[model] == nil else { return }
+        modelMessages[model] = nil
+        modelDownloadProgress[model] = 0
+        let manager = modelManager
         let token = UUID()
         downloadTokens[model] = token
-        modelDownloadProgress[model] = 0.01
-        let manager = modelManager
-
-        Task { @MainActor [weak self] in
+        modelTasks[model] = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                downloadTokens[model] = nil
+                modelTasks[model] = nil
+                modelDownloadProgress[model] = nil
+                refreshDownloadedModels()
+            }
             do {
-                _ = try await manager.download(model) { progress in
+                let changed = try await manager.install(model) { [weak self] value in
                     Task { @MainActor in
                         guard let self, self.downloadTokens[model] == token else { return }
-                        self.modelDownloadProgress[model] = progress
+                        self.modelDownloadProgress[model] = value
                     }
                 }
-                guard let self, self.downloadTokens[model] == token else { return }
-                self.downloadTokens.removeValue(forKey: model)
-                self.modelDownloadProgress.removeValue(forKey: model)
-                self.refreshDownloadedModels()
-            } catch is CancellationError {
-                guard let self, self.downloadTokens[model] == token else { return }
-                self.downloadTokens.removeValue(forKey: model)
-                self.modelDownloadProgress.removeValue(forKey: model)
+                modelMessages[model] = changed ? "Installed and verified" : "Up to date"
             } catch {
-                guard let self, self.downloadTokens[model] == token else { return }
-                self.downloadTokens.removeValue(forKey: model)
-                self.modelDownloadProgress.removeValue(forKey: model)
-                self.lastError = error.localizedDescription
+                modelMessages[model] = Task.isCancelled ? "Cancelled" : error.localizedDescription
             }
         }
     }
 
-    public func cancelLocalModelDownload(_ model: LocalWhisperModel) {
-        downloadTokens.removeValue(forKey: model)
-        modelDownloadProgress.removeValue(forKey: model)
-        modelManager.cancelDownload(model)
+    private var downloadTokens: [ManagedModel: UUID] = [:]
+
+    func cancelInstall(_ model: ManagedModel) {
+        modelTasks[model]?.cancel()
     }
 
-    public func deleteLocalModel(_ model: LocalWhisperModel) {
+    func deleteModel(_ model: ManagedModel) {
+        guard modelTasks[model] == nil, !isProcessing, !isRecording else { return }
         do {
-            try modelManager.deleteModel(model)
+            autocomplete.dismiss()
+            try modelManager.remove(model)
+            if settings.sttProvider == .parakeet && model == .parakeet ||
+                settings.sttProvider == .localWhisper && settings.sttModel == model.id {
+                settings.sttProvider = .appleSpeech
+                settings.sttModel = STTProviderKind.appleSpeech.defaultModel
+            }
+            if settings.llmProvider == .managed && settings.llmModel == model.id {
+                settings.llmProvider = .none
+                settings.llmModel = ""
+            }
+            if settings.autocomplete.provider == .managed && settings.autocomplete.model == model.id {
+                settings.autocomplete.enabled = false
+                settings.autocomplete.model = LLMProviderKind.managed.defaultModel
+            }
+            persistSettings()
+            modelMessages[model] = nil
             refreshDownloadedModels()
         } catch {
-            lastError = error.localizedDescription
+            modelMessages[model] = error.localizedDescription
         }
     }
 

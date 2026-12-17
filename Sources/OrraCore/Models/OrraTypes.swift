@@ -62,6 +62,7 @@ public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiabl
 public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleSpeech
     case localWhisper
+    case parakeet
     case groq
     case openAI
     case gemini
@@ -72,6 +73,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     public var displayName: String {
         switch self {
         case .appleSpeech: return "Apple Speech (On-Device)"
+        case .parakeet: return "Parakeet (Offline)"
         case .localWhisper: return "Local Whisper (Offline)"
         case .groq: return "Groq Whisper"
         case .openAI: return "OpenAI"
@@ -82,7 +84,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var defaultBaseURL: String {
         switch self {
-        case .appleSpeech, .localWhisper: return ""
+        case .appleSpeech, .localWhisper, .parakeet: return ""
         case .groq: return "https://api.groq.com/openai/v1"
         case .openAI: return "https://api.openai.com/v1"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
@@ -93,6 +95,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     public var defaultModel: String {
         switch self {
         case .appleSpeech: return "on-device"
+        case .parakeet: return ManagedModel.parakeet.id
         case .localWhisper: return LocalWhisperModel.baseEn.rawValue
         case .groq: return "whisper-large-v3-turbo"
         case .openAI: return "gpt-4o-mini-transcribe"
@@ -103,13 +106,13 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .appleSpeech, .localWhisper, .customOpenAI: return false
+        case .appleSpeech, .localWhisper, .parakeet, .customOpenAI: return false
         case .groq, .openAI, .gemini: return true
         }
     }
 
     public var isLocal: Bool {
-        self == .appleSpeech || self == .localWhisper
+        self == .appleSpeech || self == .localWhisper || self == .parakeet
     }
 }
 
@@ -143,6 +146,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     case gemini
     case xAI
     case ollama
+    case managed
     case customOpenAI
 
     public var id: String { rawValue }
@@ -155,6 +159,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .anthropic: return "Anthropic (Claude)"
         case .gemini: return "Google (Gemini)"
         case .xAI: return "xAI (Grok)"
+        case .managed: return "Orra Local Models"
         case .ollama: return "Ollama (Local)"
         case .customOpenAI: return "Custom OpenAI-Compatible"
         }
@@ -168,6 +173,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .anthropic: return "https://api.anthropic.com/v1"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
         case .xAI: return "https://api.x.ai/v1"
+        case .managed: return ""
         case .ollama: return "http://localhost:11434/v1"
         case .customOpenAI: return "http://localhost:1234/v1"
         }
@@ -181,6 +187,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         case .anthropic: return "claude-3-5-haiku-latest"
         case .gemini: return "gemini-2.5-flash"
         case .xAI: return "grok-3-mini"
+        case .managed: return ManagedModel.gemma.id
         case .ollama: return "llama3.2"
         case .customOpenAI: return "local-model"
         }
@@ -188,7 +195,7 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .none, .ollama, .customOpenAI: return false
+        case .none, .managed, .ollama, .customOpenAI: return false
         default: return true
         }
     }
@@ -449,9 +456,9 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
         case .commandModeRequiresLLM:
             return "Command Mode requires an AI cleanup provider in Providers & Mic."
         case .localModelMissing(let model):
-            return "Local model \(model) is not downloaded yet. Download it in Providers & Mic."
+            return "Local model \(model) is not downloaded yet. Install it in Local Models."
         case .localRuntimeMissing(let hint):
-            return "Local Whisper CLI not found. \(hint)"
+            return "Local engine error. \(hint)"
         case .speechPermissionDenied:
             return "Speech Recognition permission is required for Apple Speech."
         case .onDeviceSpeechUnavailable(let locale):

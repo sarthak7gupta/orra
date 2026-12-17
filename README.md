@@ -1,8 +1,10 @@
 # Orra
 
+[Visit the Orra website](https://sarthak7gupta.github.io/orra/)
+
 > **The ultra-fast, private, zero-subscription Mac voice & context-aware autocomplete layer.**
 
-Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (~2 MB binary, zero Electron/WebView overhead, zero telemetry, MIT-licensed). It unifies **local-first dictation**, **multi-provider BYOK AI cleanup**, and **clean-room context-aware Tab autocomplete** in one tiny Mac app.
+Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (no Electron or WebView, no telemetry, MIT-licensed). It unifies **local-first dictation**, **multi-provider BYOK AI cleanup**, and **clean-room context-aware Tab autocomplete** in one Mac app.
 
 ---
 
@@ -13,10 +15,11 @@ Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (~2 MB binary, zero El
 - **Non-Activating Floating Pill (`NSPanel`):** Live RMS waveform pill floating cleanly over full-screen apps and Spaces without stealing focus.
 - **Local-First Speech-to-Text (Stage 1):**
   - **Apple Speech (Strictly On-Device):** Zero-download offline recognition via `Speech.framework` (never silently falls back to Apple cloud servers).
+  - **Parakeet TDT v3 (Offline):** Multilingual 0.6B INT8 model via sherpa-onnx.
   - **Local Whisper (Offline):** One-click GGML model manager (Tiny / Base / Small / Large v3 Turbo Q5) with atomic installation, SHA-256 verification, and `whisper-cli` integration.
   - **Cloud BYOK STT:** Groq Whisper, OpenAI, Google Gemini Audio, or custom OpenAI-compatible endpoints.
 - **Multi-Provider BYOK AI Cleanup & Command Mode (Stage 2):**
-  - **Off** (instant deterministic local cleanup), **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints.
+  - **Off** (instant deterministic local cleanup), **Orra Local Models**, **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints.
   - **Backtrack, Smart Lists, Voice Commands** (`new line`, `new paragraph`, trailing `press enter`), **Styles** (`Clean`, `Email`, `Chat`, `AI Prompt`, `Notes`, `Custom`, `Raw`), **Dictionary**, **Snippets**, and **Command Mode** (`"Hey Orra, make this shorter"`).
 - **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Cursor/Terminal → AI Prompt, Notes → Notes) with custom per-app overrides and opt-in bounded screen context for accurate name/term spelling.
 
@@ -34,11 +37,25 @@ Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (~2 MB binary, zero El
 
 ---
 
+## Local Models
+
+Open **Local Models** in the dashboard and choose **Install**. The first install downloads the required inference engine from Orra’s GitHub release and the model from Hugging Face. The app checks the engine against the SHA-256 digest in its signed resources. Models share engines, so you only download each engine once per compatible build. No Homebrew, Ollama, server or API key is required.
+
+| Job | Available downloads | How to select |
+| --- | --- | --- |
+| Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use for speech |
+| Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use for… → Cleanup & commands |
+| Tab suggestions | Any installed text model | Use for… → Autocomplete, then enable Autocomplete |
+
+**Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
+
+Model cards link to the publishers and their terms. Local inference works offline after installation. Each request starts a helper process, so larger models can add latency, especially for autocomplete. Whisper and Parakeet use private temporary WAVs. Local text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends.
+
 ## Requirements & Permissions
 
 - **macOS 14.0 (Sonoma) or later** (Apple Silicon or Intel).
 - **Permissions** (guided on the **Home** tab with live status & System Settings deep links):
-  1. **Microphone** — RAM-only audio capture.
+  1. **Microphone** — Audio capture.
   2. **Accessibility** — Direct/auto-paste insertion, Command Mode selection, active `Esc`/`Tab` consumption, and opt-in screen context/autocomplete.
   3. **Input Monitoring** — Global `CGEventTap` hotkey listener.
   4. **Speech Recognition** *(optional)* — Only if using on-device Apple Speech.
@@ -46,6 +63,8 @@ Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (~2 MB binary, zero El
 ---
 
 ## Build, Test & Package
+
+Packaging requires Xcode, CMake (or `uvx`) and network access on the first build. The build script verifies pinned engine downloads and caches build artifacts under `.build/engines`. Run the packaged app for local model management. Ad hoc builds use the matching engine files beside the app when available. Plain `swift build` builds the Swift targets only.
 
 ```bash
 # Run the full unit test suite
@@ -56,8 +75,13 @@ swift test
 open dist/Orra.app
 
 # Build signed release DMG (set SIGNING_IDENTITY & NOTARY_PROFILE for Developer ID + notarization)
-APP_VERSION=1.0.0 ./scripts/release-dmg.sh
+APP_VERSION=1.1.1 ./scripts/release-dmg.sh
+
+# Optional live smoke test after packaging. Downloads about 1.56 GB into temporary storage.
+ORRA_LIVE_MODELS=1 swift test --filter engineSmoke
 ```
+
+**Release assets** — Upload the three individual binaries from `dist/engines-1.1.1/` alongside the DMG to the GitHub release tagged `v1.1.1` in `sarthak7gupta/orra`. Substitute the same version throughout for future releases. Keep the filenames and signed bytes unchanged. Until publication, run `dist/Orra.app` directly for local tests. A standalone DMG installation requires the published assets to install new engines.
 
 > **Developer tip:** Pass `SIGNING_IDENTITY="Your Local Dev Cert"` to `./scripts/build-app.sh` so macOS Accessibility & Input Monitoring permissions persist across local rebuilds.
 
@@ -96,4 +120,4 @@ orra/
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+Orra uses the MIT License — see [LICENSE](LICENSE). Downloadable engines have separate licenses in the app’s Resources directory. Individual model weights are subject to their publishers’ terms.

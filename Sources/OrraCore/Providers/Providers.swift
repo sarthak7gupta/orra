@@ -397,7 +397,7 @@ public struct GeminiLLMProvider: LLMProvider {
 public enum ProviderFactory {
     public static func apiKeyAccount(forSTT kind: STTProviderKind, customBaseURL: String = "") -> String {
         switch kind {
-        case .appleSpeech, .localWhisper: return ""
+        case .appleSpeech, .localWhisper, .parakeet: return ""
         case .groq: return "api_key_groq"
         case .openAI: return "api_key_openai"
         case .gemini: return "api_key_gemini"
@@ -412,7 +412,7 @@ public enum ProviderFactory {
 
     public static func apiKeyAccount(forLLM kind: LLMProviderKind, customBaseURL: String = "") -> String {
         switch kind {
-        case .none: return ""
+        case .none, .managed: return ""
         case .groq: return "api_key_groq"
         case .openAI: return "api_key_openai"
         case .anthropic: return "api_key_anthropic"
@@ -437,9 +437,14 @@ public enum ProviderFactory {
         switch settings.sttProvider {
         case .appleSpeech:
             return AppleSpeechSTTProvider()
+        case .parakeet:
+            return try ManagedEngine(model: .parakeet, manager: modelManager)
         case .localWhisper:
             let selected = LocalWhisperModel(rawValue: settings.sttModel) ?? .baseEn
-            return try LocalWhisperSTTProvider(modelURL: modelManager.modelURL(for: selected))
+            let managed = ManagedModel.whisper(selected)
+            let path = modelManager.engineURL(managed).path
+            let helper = FileManager.default.fileExists(atPath: path) ? try modelManager.verifiedEngine(managed).path : nil
+            return try LocalWhisperSTTProvider(modelURL: modelManager.modelURL(for: selected), executablePath: helper)
         case .gemini:
             let keyAccount = apiKeyAccount(forSTT: .gemini)
             let key = secrets.readSecret(forKey: keyAccount) ?? ""
@@ -474,6 +479,12 @@ public enum ProviderFactory {
         session: URLSession = .shared
     ) throws -> LLMProvider? {
         guard settings.llmProvider != .none else { return nil }
+        if settings.llmProvider == .managed {
+            guard let model = ManagedModel.text.first(where: { $0.id == settings.llmModel }) else {
+                throw OrraError.localModelMissing(settings.llmModel)
+            }
+            return try ManagedEngine(model: model, manager: LocalModelManager())
+        }
         let trimmedCustom = settings.llmCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = (settings.llmProvider == .customOpenAI && !trimmedCustom.isEmpty)
             ? trimmedCustom
@@ -490,7 +501,7 @@ public enum ProviderFactory {
         let model = trimmedModel.isEmpty ? settings.llmProvider.defaultModel : trimmedModel
 
         switch settings.llmProvider {
-        case .none:
+        case .none, .managed:
             return nil
         case .anthropic:
             return AnthropicLLMProvider(baseURL: baseURL, apiKey: key, model: model, session: session)

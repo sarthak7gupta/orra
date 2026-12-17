@@ -9,6 +9,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
     case styles = "Styles"
     case autocomplete = "Autocomplete"
     case dictionary = "Dictionary & Snippets"
+    case models = "Local Models"
     case providers = "Providers & Mic"
 
     var id: String { rawValue }
@@ -20,6 +21,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
         case .styles: return "textformat"
         case .autocomplete: return "sparkles"
         case .dictionary: return "book.closed"
+        case .models: return "internaldrive"
         case .providers: return "slider.horizontal.3"
         }
     }
@@ -50,6 +52,8 @@ struct DashboardView: View {
                     AutocompleteTab(controller: controller)
                 case .dictionary:
                     DictionarySnippetsTab(controller: controller)
+                case .models:
+                    LocalModelsTab(controller: controller)
                 case .providers:
                     ProvidersMicTab(controller: controller)
                 }
@@ -455,8 +459,12 @@ private struct AutocompleteTab: View {
                     loadKey()
                 }
 
-                TextField("Fast Model", text: $controller.settings.autocomplete.model)
-                    .onChange(of: controller.settings.autocomplete.model) { _, _ in controller.persistSettings() }
+                if controller.settings.autocomplete.provider == .managed {
+                    LocalTextPicker(controller: controller, selection: $controller.settings.autocomplete.model)
+                } else {
+                    TextField("Fast Model", text: $controller.settings.autocomplete.model)
+                        .onChange(of: controller.settings.autocomplete.model) { _, _ in controller.persistSettings() }
+                }
 
                 if controller.settings.autocomplete.provider == .customOpenAI {
                     TextField("Base URL (https:// or http://localhost)", text: $controller.settings.autocomplete.customBaseURL)
@@ -707,47 +715,12 @@ private struct ProvidersMicTab: View {
                     }
                     .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
 
-                    ForEach(LocalWhisperModel.allCases) { model in
-                        HStack {
-                            Text(model.displayName)
-                                .font(.caption)
-                            Spacer()
-                            if let progress = controller.modelDownloadProgress[model] {
-                                ProgressView(value: progress)
-                                    .frame(width: 90)
-                                Button("Cancel") {
-                                    controller.cancelLocalModelDownload(model)
-                                }
-                                .controlSize(.small)
-                            } else if controller.downloadedModels.contains(model) {
-                                Label("Downloaded", systemImage: "checkmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.green)
-                                Button("Delete", role: .destructive) {
-                                    controller.deleteLocalModel(model)
-                                }
-                                .controlSize(.small)
-                            } else {
-                                Button("Download") {
-                                    controller.downloadLocalModel(model)
-                                }
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-
-                    if !controller.whisperCLIAvailable {
-                        HStack {
-                            Text("Install `whisper-cli` via `brew install whisper-cpp` to run downloaded models offline.")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                            Spacer()
-                            Button("Recheck") {
-                                controller.refreshWhisperCLIAvailability()
-                            }
-                            .controlSize(.small)
-                        }
-                    }
+                    Text("Install, update or remove Whisper models in Local Models.")
+                        .font(.caption)
+                } else if controller.settings.sttProvider == .parakeet {
+                    Text(controller.downloadedModels.contains(.parakeet)
+                         ? "Parakeet TDT v3 · Automatic language detection"
+                         : "Install Parakeet in Local Models first.")
                 } else {
                     TextField("Model", text: $controller.settings.sttModel)
                         .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
@@ -789,8 +762,12 @@ private struct ProvidersMicTab: View {
                 }
 
                 if controller.settings.llmProvider != .none {
-                    TextField("Model", text: $controller.settings.llmModel)
-                        .onChange(of: controller.settings.llmModel) { _, _ in controller.persistSettings() }
+                    if controller.settings.llmProvider == .managed {
+                        LocalTextPicker(controller: controller, selection: $controller.settings.llmModel)
+                    } else {
+                        TextField("Model", text: $controller.settings.llmModel)
+                            .onChange(of: controller.settings.llmModel) { _, _ in controller.persistSettings() }
+                    }
 
                     if controller.settings.llmProvider == .customOpenAI {
                         TextField("Base URL (https:// or http://localhost)", text: $controller.settings.llmCustomBaseURL)
