@@ -60,41 +60,78 @@ public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiabl
 }
 
 public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
+    case appleSpeech
+    case localWhisper
     case groq
     case openAI
+    case gemini
     case customOpenAI
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
+        case .appleSpeech: return "Apple Speech (On-Device)"
+        case .localWhisper: return "Local Whisper (Offline)"
         case .groq: return "Groq Whisper"
         case .openAI: return "OpenAI"
+        case .gemini: return "Google Gemini (Audio)"
         case .customOpenAI: return "Custom OpenAI-Compatible"
         }
     }
 
     public var defaultBaseURL: String {
         switch self {
+        case .appleSpeech, .localWhisper: return ""
         case .groq: return "https://api.groq.com/openai/v1"
         case .openAI: return "https://api.openai.com/v1"
+        case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
         case .customOpenAI: return "http://localhost:8000/v1"
         }
     }
 
     public var defaultModel: String {
         switch self {
+        case .appleSpeech: return "on-device"
+        case .localWhisper: return LocalWhisperModel.baseEn.rawValue
         case .groq: return "whisper-large-v3-turbo"
         case .openAI: return "gpt-4o-mini-transcribe"
+        case .gemini: return "gemini-2.5-flash"
         case .customOpenAI: return "whisper-1"
         }
     }
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .customOpenAI: return false
-        case .groq, .openAI: return true
+        case .appleSpeech, .localWhisper, .customOpenAI: return false
+        case .groq, .openAI, .gemini: return true
         }
+    }
+
+    public var isLocal: Bool {
+        self == .appleSpeech || self == .localWhisper
+    }
+}
+
+public enum LocalWhisperModel: String, CaseIterable, Codable, Sendable, Identifiable {
+    case tinyEn = "ggml-tiny.en.bin"
+    case baseEn = "ggml-base.en.bin"
+    case smallEn = "ggml-small.en.bin"
+    case largeV3TurboQ5 = "ggml-large-v3-turbo-q5_0.bin"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .tinyEn: return "Whisper Tiny (English, ~75 MB)"
+        case .baseEn: return "Whisper Base (English, ~142 MB)"
+        case .smallEn: return "Whisper Small (English, ~466 MB)"
+        case .largeV3TurboQ5: return "Whisper Large v3 Turbo Q5 (Multilingual, ~547 MB)"
+        }
+    }
+
+    public var downloadURL: URL {
+        URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(rawValue)")!
     }
 }
 
@@ -357,6 +394,9 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
     case audioCaptureFailed(String)
     case emptyAudio
     case commandModeRequiresLLM
+    case localModelMissing(String)
+    case localRuntimeMissing(String)
+    case speechPermissionDenied
     case decodingError(String)
 
     public var errorDescription: String? {
@@ -375,6 +415,12 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
             return "No audio captured."
         case .commandModeRequiresLLM:
             return "Command Mode requires an AI cleanup provider in Providers & Mic."
+        case .localModelMissing(let model):
+            return "Local model \(model) is not downloaded yet. Download it in Providers & Mic."
+        case .localRuntimeMissing(let hint):
+            return "Local Whisper CLI not found. \(hint)"
+        case .speechPermissionDenied:
+            return "Speech Recognition permission is required for Apple Speech."
         case .decodingError(let message):
             return "Failed to parse API response: \(message)"
         }

@@ -2,7 +2,7 @@ import Foundation
 
 public protocol STTProvider: Sendable {
     func transcribe(
-        wavData: Data,
+        audio: AudioCaptureResult,
         language: String?,
         hintPrompt: String?
     ) async throws -> String
@@ -84,7 +84,7 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
     }
 
     public func transcribe(
-        wavData: Data,
+        audio: AudioCaptureResult,
         language: String?,
         hintPrompt: String?
     ) async throws -> String {
@@ -119,7 +119,7 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
         body.append("--\(boundary)\r\n".data(using: .utf8)!)
         body.append("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n".data(using: .utf8)!)
         body.append("Content-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
-        body.append(wavData)
+        body.append(audio.wavData)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
 
         request.httpBody = body
@@ -321,11 +321,12 @@ public struct GeminiLLMProvider: LLMProvider {
 
     public func complete(prompt: PromptPair) async throws -> String {
         let base = try EndpointValidator.validatedBaseURL(baseURL)
+        let allowedModelChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._"))
         guard !model.isEmpty,
-              let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+              model.unicodeScalars.allSatisfy({ allowedModelChars.contains($0) }) else {
             throw OrraError.invalidEndpoint("Invalid Gemini model identifier.")
         }
-        let url = base.appendingPathComponent("models/\(encodedModel):generateContent")
+        let url = base.appendingPathComponent("models/\(model):generateContent")
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -389,8 +390,10 @@ public struct GeminiLLMProvider: LLMProvider {
 public enum ProviderFactory {
     public static func apiKeyAccount(forSTT kind: STTProviderKind, customBaseURL: String = "") -> String {
         switch kind {
+        case .appleSpeech, .localWhisper: return ""
         case .groq: return "api_key_groq"
         case .openAI: return "api_key_openai"
+        case .gemini: return "api_key_gemini"
         case .customOpenAI:
             let effective = customBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? kind.defaultBaseURL
@@ -421,23 +424,41 @@ public enum ProviderFactory {
     public static func makeSTT(
         settings: OrraSettings,
         secrets: SecretStoring,
+        modelManager: LocalModelManager = LocalModelManager(),
         session: URLSession = .shared
     ) throws -> STTProvider {
-        let trimmedCustom = settings.sttCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseURL = (settings.sttProvider == .customOpenAI && !trimmedCustom.isEmpty)
-            ? trimmedCustom
-            : settings.sttProvider.defaultBaseURL
-        _ = try EndpointValidator.validatedBaseURL(baseURL)
+        switch settings.sttProvider {
+        case .appleSpeech:
+            return AppleSpeechSTTProvider()
+        case .localWhisper:
+            let selected = LocalWhisperModel(rawValue: settings.sttModel) ?? .baseEn
+            return try LocalWhisperSTTProvider(modelURL: modelManager.modelURL(for: selected))
+        case .gemini:
+            let keyAccount = apiKeyAccount(forSTT: .gemini)
+            let key = secrets.readSecret(forKey: keyAccount) ?? ""
+            guard !key.isEmpty else {
+                throw OrraError.missingAPIKey(STTProviderKind.gemini.displayName)
+            }
+            let trimmedModel = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = trimmedModel.isEmpty ? STTProviderKind.gemini.defaultModel : trimmedModel
+            return GeminiAudioSTTProvider(apiKey: key, model: model, session: session)
+        case .groq, .openAI, .customOpenAI:
+            let trimmedCustom = settings.sttCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseURL = (settings.sttProvider == .customOpenAI && !trimmedCustom.isEmpty)
+                ? trimmedCustom
+                : settings.sttProvider.defaultBaseURL
+            _ = try EndpointValidator.validatedBaseURL(baseURL)
 
-        let keyAccount = apiKeyAccount(forSTT: settings.sttProvider, customBaseURL: baseURL)
-        let key = secrets.readSecret(forKey: keyAccount) ?? ""
-        if settings.sttProvider.requiresAPIKey && key.isEmpty {
-            throw OrraError.missingAPIKey(settings.sttProvider.displayName)
+            let keyAccount = apiKeyAccount(forSTT: settings.sttProvider, customBaseURL: baseURL)
+            let key = secrets.readSecret(forKey: keyAccount) ?? ""
+            if settings.sttProvider.requiresAPIKey && key.isEmpty {
+                throw OrraError.missingAPIKey(settings.sttProvider.displayName)
+            }
+
+            let trimmedModel = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = trimmedModel.isEmpty ? settings.sttProvider.defaultModel : trimmedModel
+            return OpenAICompatibleSTTProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
         }
-
-        let trimmedModel = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = trimmedModel.isEmpty ? settings.sttProvider.defaultModel : trimmedModel
-        return OpenAICompatibleSTTProvider(baseURL: baseURL, apiKey: key, model: model, session: session)
     }
 
     public static func makeLLM(
@@ -490,7 +511,7 @@ public struct DictationProcessor: Sendable {
         let hint = TextPipeline.buildSTTHintPrompt(dictionary: settings.dictionary)
         let trimmedLang = settings.language.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawTranscript = try await stt.transcribe(
-            wavData: audio.wavData,
+            audio: audio,
             language: trimmedLang.isEmpty ? nil : trimmedLang,
             hintPrompt: hint
         ).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -571,21 +592,23 @@ public struct DictationProcessor: Sendable {
 }
 
 /// Maps HTTP status codes to safe, redacted user-facing messages without echoing raw response bodies.
+internal func safeHTTPStatusMessage(_ statusCode: Int) -> String {
+    switch statusCode {
+    case 400: return "Bad request — check your model name and settings."
+    case 401, 403: return "Authentication failed — check your API key."
+    case 404: return "Endpoint or model not found."
+    case 413: return "Audio recording is too large for this provider."
+    case 429: return "Rate limit exceeded — try again shortly."
+    case 500...599: return "Provider service error — try again shortly."
+    default: return "Request failed."
+    }
+}
+
 private func validateHTTP(response: URLResponse) throws {
     guard let http = response as? HTTPURLResponse else {
         throw OrraError.networkError("Invalid HTTP response.")
     }
     guard (200...299).contains(http.statusCode) else {
-        let message: String
-        switch http.statusCode {
-        case 400: message = "Bad request — check your model name and settings."
-        case 401, 403: message = "Authentication failed — check your API key."
-        case 404: message = "Endpoint or model not found."
-        case 413: message = "Audio recording is too large for this provider."
-        case 429: message = "Rate limit exceeded — try again shortly."
-        case 500...599: message = "Provider service error — try again shortly."
-        default: message = "Request failed."
-        }
-        throw OrraError.apiError(statusCode: http.statusCode, message: message)
+        throw OrraError.apiError(statusCode: http.statusCode, message: safeHTTPStatusMessage(http.statusCode))
     }
 }

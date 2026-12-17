@@ -41,6 +41,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>Orra needs microphone access to transcribe your speech.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Orra uses on-device Apple Speech Recognition for offline dictation.</string>
 </dict>
 </plist>
 EOF

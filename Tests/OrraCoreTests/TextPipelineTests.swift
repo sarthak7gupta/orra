@@ -99,7 +99,7 @@ struct TextPipelineTests {
     func processorFlows() async throws {
         struct MockSTT: STTProvider {
             let text: String
-            func transcribe(wavData: Data, language: String?, hintPrompt: String?) async throws -> String { text }
+            func transcribe(audio: AudioCaptureResult, language: String?, hintPrompt: String?) async throws -> String { text }
         }
         struct MockLLM: LLMProvider {
             let output: String

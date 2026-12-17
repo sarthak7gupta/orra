@@ -449,27 +449,88 @@ private struct ProvidersMicTab: View {
                     loadKeys()
                 }
 
-                TextField("Model", text: $controller.settings.sttModel)
+                if controller.settings.sttProvider == .appleSpeech {
+                    HStack {
+                        Text("Zero-download on-device transcription via Apple Speech.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if controller.speechRecognitionStatus != .authorized {
+                            Button("Enable Speech Recognition") {
+                                controller.requestSpeechRecognitionAccess()
+                            }
+                            .controlSize(.small)
+                        } else {
+                            Label("Ready", systemImage: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+                    }
+                } else if controller.settings.sttProvider == .localWhisper {
+                    Picker("Local Model", selection: $controller.settings.sttModel) {
+                        ForEach(LocalWhisperModel.allCases) { model in
+                            Text(model.displayName).tag(model.rawValue)
+                        }
+                    }
                     .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
 
-                if controller.settings.sttProvider == .customOpenAI {
-                    TextField("Base URL (https:// or http://localhost)", text: $controller.settings.sttCustomBaseURL)
-                        .onChange(of: controller.settings.sttCustomBaseURL) { _, _ in
-                            controller.persistSettings()
-                            loadKeys()
+                    ForEach(LocalWhisperModel.allCases) { model in
+                        HStack {
+                            Text(model.displayName)
+                                .font(.caption)
+                            Spacer()
+                            if let progress = controller.modelDownloadProgress[model] {
+                                ProgressView(value: progress)
+                                    .frame(width: 90)
+                                Button("Cancel") {
+                                    controller.cancelLocalModelDownload(model)
+                                }
+                                .controlSize(.small)
+                            } else if controller.downloadedModels.contains(model) {
+                                Label("Downloaded", systemImage: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.green)
+                                Button("Delete", role: .destructive) {
+                                    controller.deleteLocalModel(model)
+                                }
+                                .controlSize(.small)
+                            } else {
+                                Button("Download") {
+                                    controller.downloadLocalModel(model)
+                                }
+                                .controlSize(.small)
+                            }
                         }
-                }
+                    }
 
-                HStack {
-                    SecureField("API Key (stored in macOS Keychain)", text: $sttKeyInput)
-                    Button(sttSavedBadge ? "Saved ✓" : "Save Key") {
-                        let account = ProviderFactory.apiKeyAccount(
-                            forSTT: controller.settings.sttProvider,
-                            customBaseURL: controller.settings.sttCustomBaseURL
-                        )
-                        if controller.saveAPIKey(sttKeyInput, forAccount: account) {
-                            loadKeys() // Syncs shared accounts (e.g. Groq/OpenAI)
-                            flashSTTSaved()
+                    if LocalWhisperSTTProvider.findWhisperCLI() == nil {
+                        Text("Tip: install `whisper-cli` via `brew install whisper-cpp` to run downloaded Whisper models offline.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                } else {
+                    TextField("Model", text: $controller.settings.sttModel)
+                        .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
+
+                    if controller.settings.sttProvider == .customOpenAI {
+                        TextField("Base URL (https:// or http://localhost)", text: $controller.settings.sttCustomBaseURL)
+                            .onChange(of: controller.settings.sttCustomBaseURL) { _, _ in
+                                controller.persistSettings()
+                                loadKeys()
+                            }
+                    }
+
+                    HStack {
+                        SecureField("API Key (stored in macOS Keychain)", text: $sttKeyInput)
+                        Button(sttSavedBadge ? "Saved ✓" : "Save Key") {
+                            let account = ProviderFactory.apiKeyAccount(
+                                forSTT: controller.settings.sttProvider,
+                                customBaseURL: controller.settings.sttCustomBaseURL
+                            )
+                            if controller.saveAPIKey(sttKeyInput, forAccount: account) {
+                                loadKeys()
+                                flashSTTSaved()
+                            }
                         }
                     }
                 }

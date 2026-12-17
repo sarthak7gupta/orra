@@ -2,10 +2,12 @@ import AppKit
 import AVFoundation
 import Foundation
 import OrraCore
+import Speech
 import SwiftUI
 
 public enum SystemSettingsPane: String {
     case microphone = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    case speechRecognition = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
     case accessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     case inputMonitoring = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
     case keyboard = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
@@ -26,9 +28,13 @@ public final class AppController {
     public var inputMonitoringGranted = false
     public var hotkeyActive = false
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
+    public var speechRecognitionStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
+    public var modelDownloadProgress: [LocalWhisperModel: Double] = [:]
+    public var downloadedModels: Set<LocalWhisperModel> = []
 
     private let store = SettingsStore()
     private let keychain = KeychainStore()
+    public let modelManager = LocalModelManager()
     private let recorder = AudioRecorder()
     private let processor = DictationProcessor()
     private let pill = FloatingPillController()
@@ -57,6 +63,7 @@ public final class AppController {
         installSystemObservers()
         refreshDevices()
         refreshPermissions()
+        refreshDownloadedModels()
         startHotkeyMonitorIfPossible()
     }
 
@@ -113,6 +120,64 @@ public final class AppController {
         accessibilityGranted = AccessibilityBridge.isTrusted(prompt: false)
         inputMonitoringGranted = GlobalHotkeyMonitor.hasInputMonitoringAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        speechRecognitionStatus = AppleSpeechSTTProvider.authorizationStatus()
+    }
+
+    public func requestSpeechRecognitionAccess() {
+        let status = AppleSpeechSTTProvider.authorizationStatus()
+        switch status {
+        case .notDetermined:
+            Task { @MainActor [weak self] in
+                _ = await AppleSpeechSTTProvider.requestAuthorization()
+                self?.refreshPermissions()
+            }
+        case .denied, .restricted:
+            openSystemSettings(.speechRecognition)
+        case .authorized:
+            refreshPermissions()
+        @unknown default:
+            openSystemSettings(.speechRecognition)
+        }
+    }
+
+    // MARK: - Local Model Manager
+
+    public func refreshDownloadedModels() {
+        downloadedModels = Set(LocalWhisperModel.allCases.filter { modelManager.isDownloaded($0) })
+    }
+
+    public func downloadLocalModel(_ model: LocalWhisperModel) {
+        guard modelDownloadProgress[model] == nil else { return }
+        modelDownloadProgress[model] = 0.01
+        let manager = modelManager
+        Task { @MainActor [weak self] in
+            do {
+                _ = try await manager.download(model) { progress in
+                    Task { @MainActor in
+                        self?.modelDownloadProgress[model] = progress
+                    }
+                }
+                self?.modelDownloadProgress.removeValue(forKey: model)
+                self?.refreshDownloadedModels()
+            } catch {
+                self?.modelDownloadProgress.removeValue(forKey: model)
+                self?.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    public func cancelLocalModelDownload(_ model: LocalWhisperModel) {
+        modelManager.cancelDownload(model)
+        modelDownloadProgress.removeValue(forKey: model)
+    }
+
+    public func deleteLocalModel(_ model: LocalWhisperModel) {
+        do {
+            try modelManager.deleteModel(model)
+            refreshDownloadedModels()
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     public func requestMicrophoneAccess() {
@@ -309,6 +374,7 @@ public final class AppController {
 
         let keychain = self.keychain
         let processor = self.processor
+        let modelManager = self.modelManager
 
         processingTask?.cancel()
         processingGeneration &+= 1
@@ -324,7 +390,11 @@ public final class AppController {
             }
 
             do {
-                let stt = try ProviderFactory.makeSTT(settings: currentSettings, secrets: keychain)
+                let stt = try ProviderFactory.makeSTT(
+                    settings: currentSettings,
+                    secrets: keychain,
+                    modelManager: modelManager
+                )
 
                 let result = try await processor.process(
                     audio: captured,

@@ -133,7 +133,11 @@ struct ProviderTests {
             model: "whisper-large-v3-turbo",
             session: session
         )
-        let transcript = try await stt.transcribe(wavData: WAVEncoder.encode(samples: [0, 1]), language: "en", hintPrompt: "Orra")
+        let transcript = try await stt.transcribe(
+            audio: AudioCaptureResult(samples: [0, 1]),
+            language: "en",
+            hintPrompt: "Orra"
+        )
         #expect(transcript == "Hello Orra")
 
         // LLM whitespace-only response rejected
@@ -151,5 +155,81 @@ struct ProviderTests {
         await #expect(throws: OrraError.decodingError("Empty completion response.")) {
             _ = try await llm.complete(prompt: PromptPair(system: "sys", user: "usr"))
         }
+    }
+
+    @Test("GeminiAudioSTTProvider sends base64 WAV, validates model ID, and redacts errors")
+    func geminiAudioSTT() async throws {
+        let session = makeStubSession()
+        StubURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "x-goog-api-key") == "gem-audio-key")
+            #expect(req.url?.absoluteString.contains("models/gemini-2.5-flash:generateContent") == true)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let body = Data(#"{"candidates":[{"content":{"parts":[{"text":"  Transcribed by Gemini  "}]}}]}"#.utf8)
+            return (resp, body)
+        }
+
+        let provider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: "gemini-2.5-flash", session: session)
+        let text = try await provider.transcribe(
+            audio: AudioCaptureResult(samples: [0, 100, -100]),
+            language: "en",
+            hintPrompt: "Orra"
+        )
+        #expect(text == "Transcribed by Gemini")
+
+        // Rejects path traversal / slashes in model ID
+        let badProvider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: "../evil/model", session: session)
+        await #expect(throws: OrraError.self) {
+            _ = try await badProvider.transcribe(audio: AudioCaptureResult(samples: [0]), language: nil, hintPrompt: nil)
+        }
+    }
+
+    @Test("LocalModelManager & LocalWhisperSTTProvider handle missing models, deletion, and clean execution")
+    func localModelManagerAndWhisper() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("orra-models-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manager = LocalModelManager(baseDirectory: dir)
+        #expect(manager.isDownloaded(.tinyEn) == false)
+
+        // Missing model throws localModelMissing
+        #expect(throws: OrraError.localModelMissing(LocalWhisperModel.tinyEn.rawValue)) {
+            _ = try LocalWhisperSTTProvider(modelURL: manager.modelURL(for: .tinyEn), executablePath: "/bin/echo")
+        }
+
+        // Create fake >1MB model file and verify detection + deletion
+        let modelFile = manager.modelURL(for: .tinyEn)
+        try Data(repeating: 0x01, count: 1_100_000).write(to: modelFile)
+        #expect(manager.isDownloaded(.tinyEn) == true)
+
+        // Execute with /bin/echo as stub executable and verify output works without shell injection
+        let stubProvider = try LocalWhisperSTTProvider(modelURL: modelFile, executablePath: "/bin/echo")
+        let output = try await stubProvider.transcribe(
+            audio: AudioCaptureResult(samples: [0, 1]),
+            language: "en",
+            hintPrompt: "Orra"
+        )
+        #expect(output.contains("-m"))
+        #expect(output.contains("-l en"))
+
+        try manager.deleteModel(.tinyEn)
+        #expect(manager.isDownloaded(.tinyEn) == false)
+    }
+
+    @Test("ProviderFactory creates AppleSpeech and Gemini STT providers cleanly")
+    func factoryLocalAndGemini() throws {
+        let appleSettings = OrraSettings(sttProvider: .appleSpeech)
+        let appleSTT = try ProviderFactory.makeSTT(settings: appleSettings, secrets: InMemorySecretStore(secrets: [:]))
+        #expect(appleSTT is AppleSpeechSTTProvider)
+
+        let geminiSettings = OrraSettings(sttProvider: .gemini, sttModel: "gemini-2.5-flash")
+        #expect(throws: OrraError.missingAPIKey(STTProviderKind.gemini.displayName)) {
+            _ = try ProviderFactory.makeSTT(settings: geminiSettings, secrets: InMemorySecretStore(secrets: [:]))
+        }
+        let geminiSTT = try ProviderFactory.makeSTT(
+            settings: geminiSettings,
+            secrets: InMemorySecretStore(secrets: ["api_key_gemini": "gem-123"])
+        )
+        #expect(geminiSTT is GeminiAudioSTTProvider)
     }
 }
