@@ -267,7 +267,12 @@ public final class GlobalHotkeyMonitor {
             }
             return false
         } else if type == .keyDown {
+            // Ignore synthetic keystrokes posted by Orra itself (paste, auto-correct backspace/replace).
+            if event.getIntegerValueField(.eventSourceUserData) == AccessibilityBridge.syntheticEventTag {
+                return false
+            }
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            let chars = Self.unicodeString(from: event)
             if keyCode == Int64(kVK_Escape) {
                 let wasActive = stateMachine.state != .idle
                 doubleTapTimer?.cancel()
@@ -280,7 +285,7 @@ public final class GlobalHotkeyMonitor {
                     return isActiveTap
                 }
                 // Only let autocomplete handle Escape when tap can actively consume events.
-                if isActiveTap, let onTypingEvent, onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
+                if isActiveTap, let onTypingEvent, onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags, characters: chars)) {
                     return true
                 }
                 return false
@@ -291,7 +296,7 @@ public final class GlobalHotkeyMonitor {
                     emitActionAsync(action)
                 }
             } else if isActiveTap, let onTypingEvent {
-                if onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
+                if onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags, characters: chars)) {
                     return true
                 }
             }
@@ -318,5 +323,13 @@ public final class GlobalHotkeyMonitor {
         }
         doubleTapTimer = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private static func unicodeString(from event: CGEvent) -> String {
+        var length = 0
+        var buffer = [UniChar](repeating: 0, count: 8)
+        event.keyboardGetUnicodeString(maxStringLength: buffer.count, actualStringLength: &length, unicodeString: &buffer)
+        guard length > 0 else { return "" }
+        return String(utf16CodeUnits: buffer, count: length)
     }
 }

@@ -288,6 +288,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var appStyleRules: [AppStyleRule]
     public var excludedBundleIDs: [String]
     public var autocomplete: AutocompleteSettings
+    public var autocorrect: AutocorrectSettings
 
     public var dictionary: [DictionaryEntry]
     public var snippets: [SnippetEntry]
@@ -313,6 +314,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         appStyleRules: [AppStyleRule] = [],
         excludedBundleIDs: [String] = [],
         autocomplete: AutocompleteSettings = AutocompleteSettings(),
+        autocorrect: AutocorrectSettings = AutocorrectSettings(),
         dictionary: [DictionaryEntry] = [],
         snippets: [SnippetEntry] = []
     ) {
@@ -336,6 +338,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.appStyleRules = appStyleRules
         self.excludedBundleIDs = excludedBundleIDs
         self.autocomplete = autocomplete
+        self.autocorrect = autocorrect
         self.dictionary = dictionary
         self.snippets = snippets
     }
@@ -347,7 +350,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         case preserveClipboard, preferredMicUID
         case avoidBluetoothHFP, autoDuckAudio
         case appAwareStylesEnabled, includeScreenContext
-        case appStyleRules, excludedBundleIDs, autocomplete
+        case appStyleRules, excludedBundleIDs, autocomplete, autocorrect
         case dictionary, snippets
     }
 
@@ -384,6 +387,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.appStyleRules = try c.decodeIfPresent([AppStyleRule].self, forKey: .appStyleRules) ?? defaults.appStyleRules
         self.excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? defaults.excludedBundleIDs
         self.autocomplete = try c.decodeIfPresent(AutocompleteSettings.self, forKey: .autocomplete) ?? defaults.autocomplete
+        self.autocorrect = try c.decodeIfPresent(AutocorrectSettings.self, forKey: .autocorrect) ?? defaults.autocorrect
         self.dictionary = try c.decodeIfPresent([DictionaryEntry].self, forKey: .dictionary) ?? defaults.dictionary
         self.snippets = try c.decodeIfPresent([SnippetEntry].self, forKey: .snippets) ?? defaults.snippets
     }

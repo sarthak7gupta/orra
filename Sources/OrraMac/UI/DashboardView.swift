@@ -8,6 +8,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
     case history = "History"
     case styles = "Styles"
     case autocomplete = "Autocomplete"
+    case autocorrect = "Auto-Correct"
     case dictionary = "Dictionary & Snippets"
     case models = "Local Models"
     case providers = "Providers & Mic"
@@ -20,6 +21,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
         case .history: return "clock"
         case .styles: return "textformat"
         case .autocomplete: return "sparkles"
+        case .autocorrect: return "text.badge.checkmark"
         case .dictionary: return "book.closed"
         case .models: return "internaldrive"
         case .providers: return "slider.horizontal.3"
@@ -50,6 +52,8 @@ struct DashboardView: View {
                     StylesTab(controller: controller)
                 case .autocomplete:
                     AutocompleteTab(controller: controller)
+                case .autocorrect:
+                    AutocorrectTab(controller: controller)
                 case .dictionary:
                     DictionarySnippetsTab(controller: controller)
                 case .models:
@@ -905,5 +909,148 @@ private struct ProvidersMicTab: View {
             try? await Task.sleep(for: .seconds(1.5))
             llmSavedBadge = false
         }
+    }
+}
+
+// MARK: - Auto-Correct
+
+private struct AutocorrectTab: View {
+    @Bindable var controller: AppController
+    @State private var confirmReset = false
+
+    private var topPatterns: [(typo: String, entry: LearnedTypoPattern)] {
+        controller.autocorrectProfile.typoPatterns
+            .map { (typo: $0.key, entry: $0.value) }
+            .sorted {
+                if $0.entry.count != $1.entry.count { return $0.entry.count > $1.entry.count }
+                return $0.entry.lastUsed > $1.entry.lastUsed
+            }
+            .prefix(20)
+            .map { $0 }
+    }
+
+    private var topVocabulary: [(key: String, entry: LearnedWord)] {
+        controller.autocorrectProfile.vocabulary
+            .filter { $0.value.count >= AutocorrectEngine.minPersonalVocabProtectCount }
+            .map { (key: $0.key, entry: $0.value) }
+            .sorted {
+                if $0.entry.count != $1.entry.count { return $0.entry.count > $1.entry.count }
+                return $0.entry.lastUsed > $1.entry.lastUsed
+            }
+            .prefix(25)
+            .map { $0 }
+    }
+
+    var body: some View {
+        Form {
+            Section("Local Learning Auto-Correct") {
+                Toggle("Enable system-wide auto-correct", isOn: $controller.settings.autocorrect.enabled)
+                    .onChange(of: controller.settings.autocorrect.enabled) { _, _ in controller.persistSettings() }
+
+                Toggle("Learn my personal vocabulary (names, jargon, casing)", isOn: $controller.settings.autocorrect.learnVocabulary)
+                    .disabled(!controller.settings.autocorrect.enabled)
+                    .onChange(of: controller.settings.autocorrect.learnVocabulary) { _, _ in controller.persistSettings() }
+
+                Toggle("Learn my typing patterns (recurring typos & word pairs)", isOn: $controller.settings.autocorrect.learnTypingPatterns)
+                    .disabled(!controller.settings.autocorrect.enabled)
+                    .onChange(of: controller.settings.autocorrect.learnTypingPatterns) { _, _ in controller.persistSettings() }
+
+                Toggle("Press Backspace immediately to undo & never repeat", isOn: $controller.settings.autocorrect.undoOnBackspace)
+                    .disabled(!controller.settings.autocorrect.enabled)
+                    .onChange(of: controller.settings.autocorrect.undoOnBackspace) { _, _ in controller.persistSettings() }
+
+                Text("100% on-device with zero network calls. Automatically skipped in IDEs, terminals, password managers, secure fields, URLs, and code identifiers.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Learned Profile (On This Mac)") {
+                HStack(spacing: 12) {
+                    StatCard(title: "Vocabulary", value: "\(controller.autocorrectProfile.vocabulary.count)")
+                    StatCard(title: "Typo Patterns", value: "\(controller.autocorrectProfile.typoPatterns.count)")
+                    StatCard(title: "Word Pairs", value: "\(controller.autocorrectProfile.bigrams.count)")
+                    StatCard(title: "Corrected", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
+                }
+                .padding(.vertical, 4)
+
+                HStack {
+                    Text("Stored locally at Application Support/Orra/autocorrect-profile.json (0600)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset Learned Profile", role: .destructive) {
+                        confirmReset = true
+                    }
+                    .controlSize(.small)
+                    .confirmationDialog(
+                        "Reset all learned vocabulary, typo patterns, and word pairs?",
+                        isPresented: $confirmReset
+                    ) {
+                        Button("Reset Profile", role: .destructive) {
+                            controller.resetAutocorrectProfile()
+                        }
+                    }
+                }
+            }
+
+            Section("Learned Typo Patterns") {
+                if topPatterns.isEmpty {
+                    Text("None yet. When you backspace a mistyped word and retype the fix twice, Orra learns your habit automatically.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(topPatterns, id: \.typo) { item in
+                        HStack {
+                            Text(item.typo)
+                                .font(.body.monospaced())
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.right")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                            Text(item.entry.correction)
+                                .font(.body.weight(.medium))
+                            Spacer()
+                            Text(item.entry.count >= AutocorrectEngine.minPersonalPatternApplyCount ? "Active (\(item.entry.count)x)" : "Learning (1x)")
+                                .font(.caption)
+                                .foregroundStyle(item.entry.count >= AutocorrectEngine.minPersonalPatternApplyCount ? .green : .secondary)
+                            Button {
+                                controller.removeLearnedTypoPattern(item.typo)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+
+            Section("Protected Personal Vocabulary") {
+                if topVocabulary.isEmpty {
+                    Text("Words you type regularly (like names, project terms, and preferred casing) appear here and are protected from unwanted corrections.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(topVocabulary, id: \.key) { item in
+                        HStack {
+                            Text(item.entry.preferredCasing)
+                            Spacer()
+                            Text("\(item.entry.count)x")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Button {
+                                controller.removeLearnedWord(item.key)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding()
     }
 }

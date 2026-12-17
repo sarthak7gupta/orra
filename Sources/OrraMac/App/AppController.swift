@@ -70,6 +70,7 @@ public final class AppController {
     public var launchAtLoginEnabled = false
     public var modelDownloadProgress: [ManagedModel: ModelInstallProgress] = [:]
     public var downloadedModels: Set<ManagedModel> = []
+    public var autocorrectProfile: PersonalTypingProfile = PersonalTypingProfile()
 
     private let store = SettingsStore()
     private let keychain = KeychainStore()
@@ -83,6 +84,7 @@ public final class AppController {
     let permissionPanel = PermissionPanel()
     private let hotkeyMonitor = GlobalHotkeyMonitor()
     private let autocomplete: AutocompleteCoordinator
+    private let autocorrect = AutocorrectCoordinator()
 
     private var processingTask: Task<Void, Never>?
     private var processingGeneration: UInt64 = 0
@@ -93,6 +95,7 @@ public final class AppController {
         self.settings = loaded
         self.history = store.loadHistory()
         self.autocomplete = AutocompleteCoordinator(keychain: keychain)
+        self.autocorrectProfile = autocorrect.profile
         hotkeyMonitor.setTriggerKey(loaded.triggerKey)
 
         autocomplete.settingsProvider = { [weak self] in
@@ -101,6 +104,17 @@ public final class AppController {
         autocomplete.isDictatingProvider = { [weak self] in
             guard let self else { return false }
             return self.isRecording || self.isProcessing
+        }
+
+        autocorrect.settingsProvider = { [weak self] in
+            self?.settings ?? OrraSettings()
+        }
+        autocorrect.isDictatingProvider = { [weak self] in
+            guard let self else { return false }
+            return self.isRecording || self.isProcessing
+        }
+        autocorrect.onProfileUpdated = { [weak self] updated in
+            self?.autocorrectProfile = updated
         }
 
         recorder.setOnLevelUpdate { [weak self] level in
@@ -124,10 +138,16 @@ public final class AppController {
             self?.handleGestureAction(action)
         }
         hotkeyMonitor.onTypingEvent = { [weak self] event in
-            self?.autocomplete.handleKeyDown(event) ?? false
+            guard let self else { return false }
+            if self.autocomplete.handleKeyDown(event) {
+                self.autocorrect.resetBuffer()
+                return true
+            }
+            return self.autocorrect.handleKeyDown(event)
         }
         hotkeyMonitor.onPointerEvent = { [weak self] in
             self?.autocomplete.dismissIfActive()
+            self?.autocorrect.resetBuffer()
         }
 
         installSystemObservers()
@@ -181,6 +201,7 @@ public final class AppController {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.ducker.restore()
+                self?.autocorrect.flushIfNeeded()
             }
         }
         let appSwitchObs = NSWorkspace.shared.notificationCenter.addObserver(
@@ -190,6 +211,7 @@ public final class AppController {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.autocomplete.dismiss()
+                self?.autocorrect.resetBuffer()
                 if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.systempreferences" {
                     self?.permissionPanel.dismiss()
                 }
@@ -450,6 +472,18 @@ public final class AppController {
         }
     }
 
+    public func resetAutocorrectProfile() {
+        autocorrect.resetProfile()
+    }
+
+    public func removeLearnedTypoPattern(_ typo: String) {
+        autocorrect.removeLearnedPattern(typo)
+    }
+
+    public func removeLearnedWord(_ word: String) {
+        autocorrect.removeLearnedWord(word)
+    }
+
     // MARK: - Recording Lifecycle
 
     public func toggleManualRecording() {
@@ -469,6 +503,7 @@ public final class AppController {
         processingTask = nil
         isProcessing = false
         autocomplete.dismiss()
+        autocorrect.resetBuffer()
         recorder.cancel()
         ducker.restore()
         isRecording = false

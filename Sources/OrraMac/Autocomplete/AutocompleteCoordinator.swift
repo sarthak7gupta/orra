@@ -6,10 +6,12 @@ import OrraCore
 public struct TypingKeyEvent: Sendable {
     public let keyCode: Int64
     public let flags: CGEventFlags
+    public let characters: String
 
-    public init(keyCode: Int64, flags: CGEventFlags) {
+    public init(keyCode: Int64, flags: CGEventFlags, characters: String = "") {
         self.keyCode = keyCode
         self.flags = flags
+        self.characters = characters
     }
 
     public var hasCommandOrControl: Bool {
