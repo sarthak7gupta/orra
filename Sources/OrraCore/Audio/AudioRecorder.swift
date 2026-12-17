@@ -7,11 +7,21 @@ public struct AudioInputDevice: Identifiable, Sendable, Equatable {
     public let id: String // CoreAudio UID
     public let name: String
     public let deviceID: AudioDeviceID
+    public let isBuiltIn: Bool
+    public let isBluetooth: Bool
 
-    public init(id: String, name: String, deviceID: AudioDeviceID) {
+    public init(
+        id: String,
+        name: String,
+        deviceID: AudioDeviceID,
+        isBuiltIn: Bool = false,
+        isBluetooth: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.deviceID = deviceID
+        self.isBuiltIn = isBuiltIn
+        self.isBluetooth = isBluetooth
     }
 }
 
@@ -80,11 +90,42 @@ public final class AudioRecorder: @unchecked Sendable {
                   let name = stringProperty(deviceID, selector: kAudioObjectPropertyName) else {
                 return nil
             }
-            return AudioInputDevice(id: uid, name: name, deviceID: deviceID)
+            let transport = transportType(deviceID)
+            let isBuiltIn = transport == kAudioDeviceTransportTypeBuiltIn
+            let isBluetooth = transport == kAudioDeviceTransportTypeBluetooth
+                || transport == kAudioDeviceTransportTypeBluetoothLE
+            return AudioInputDevice(
+                id: uid,
+                name: name,
+                deviceID: deviceID,
+                isBuiltIn: isBuiltIn,
+                isBluetooth: isBluetooth
+            )
         }
     }
 
-    public func start(preferredDeviceUID: String = "") throws {
+    public static func defaultInputDeviceID() -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID: AudioDeviceID = 0
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        ) == noErr, deviceID != kAudioObjectUnknown else {
+            return nil
+        }
+        return deviceID
+    }
+
+    public func start(preferredDeviceUID: String = "", avoidBluetoothHFP: Bool = true) throws {
         lock.lock()
         if isRecordingFlag {
             lock.unlock()
@@ -101,10 +142,21 @@ public final class AudioRecorder: @unchecked Sendable {
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
 
-        if !preferredDeviceUID.isEmpty,
-           let matched = Self.listInputDevices().first(where: { $0.id == preferredDeviceUID }),
-           let audioUnit = inputNode.audioUnit {
-            var devID = matched.deviceID
+        let devices = Self.listInputDevices()
+        var targetDeviceID: AudioDeviceID?
+        if !preferredDeviceUID.isEmpty {
+            targetDeviceID = devices.first(where: { $0.id == preferredDeviceUID })?.deviceID
+        } else if avoidBluetoothHFP,
+                  let defaultID = Self.defaultInputDeviceID(),
+                  let defaultDev = devices.first(where: { $0.deviceID == defaultID }),
+                  defaultDev.isBluetooth,
+                  let builtIn = devices.first(where: { $0.isBuiltIn }) {
+            // Avoid forcing AirPods / Bluetooth headsets into muffled 16 kHz HFP call mode.
+            targetDeviceID = builtIn.deviceID
+        }
+
+        if let dev = targetDeviceID, let audioUnit = inputNode.audioUnit {
+            var devID = dev
             let status = AudioUnitSetProperty(
                 audioUnit,
                 kAudioOutputUnitProperty_CurrentDevice,
@@ -294,6 +346,20 @@ public final class AudioRecorder: @unchecked Sendable {
         }
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
         return buffers.contains { $0.mNumberChannels > 0 }
+    }
+
+    private static func transportType(_ deviceID: AudioDeviceID) -> UInt32 {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport) == noErr else {
+            return 0
+        }
+        return transport
     }
 
     private static func stringProperty(_ deviceID: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {

@@ -6,10 +6,12 @@ import Foundation
 public struct TargetAppContext: Sendable, Equatable {
     public let pid: pid_t?
     public let appName: String?
+    public let bundleID: String?
 
-    public init(pid: pid_t?, appName: String?) {
+    public init(pid: pid_t?, appName: String?, bundleID: String? = nil) {
         self.pid = pid
         self.appName = appName
+        self.bundleID = bundleID
     }
 }
 
@@ -37,13 +39,15 @@ public enum AccessibilityBridge {
     @MainActor
     public static func captureFrontmostTarget() -> TargetAppContext {
         let app = NSWorkspace.shared.frontmostApplication
-        return TargetAppContext(pid: app?.processIdentifier, appName: app?.localizedName)
+        return TargetAppContext(
+            pid: app?.processIdentifier,
+            appName: app?.localizedName,
+            bundleID: app?.bundleIdentifier
+        )
     }
 
-    /// Reads the currently selected text in the frontmost application via Accessibility.
-    /// Validates AXUIElement type and checks BOTH `kAXRoleAttribute` and `kAXSubroleAttribute`
-    /// against `kAXSecureTextFieldSubrole` (`AXSecureTextField`), failing closed if role is unreadable.
-    public static func readSelectedText(maxCharacters: Int = 12_000) -> String? {
+    /// Reads the currently focused non-secure AXUIElement (validates CFTypeID + role + subrole).
+    private static func focusedSafeElement() -> AXUIElement? {
         guard isTrusted(prompt: false) else { return nil }
 
         let systemWide = AXUIElementCreateSystemWide()
@@ -78,6 +82,13 @@ public enum AccessibilityBridge {
             return nil
         }
 
+        return element
+    }
+
+    /// Reads the currently selected text in the frontmost application via Accessibility.
+    public static func readSelectedText(maxCharacters: Int = 12_000) -> String? {
+        guard let element = focusedSafeElement() else { return nil }
+
         var selectedRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             element,
@@ -90,6 +101,58 @@ public enum AccessibilityBridge {
         }
 
         return String(selected.prefix(maxCharacters))
+    }
+
+    /// Reads opt-in nearby screen context (active window title + focused text field excerpt)
+    /// to help spell names and terms visible on screen. Never reads `AXSecureTextField`.
+    public static func readScreenContext(targetPID: pid_t?, maxCharacters: Int = 1_500) -> String? {
+        guard isTrusted(prompt: false) else { return nil }
+        var snippets: [String] = []
+
+        if let pid = targetPID {
+            let appElement = AXUIElementCreateApplication(pid)
+            var windowRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+               let windowRef,
+               CFGetTypeID(windowRef) == AXUIElementGetTypeID() {
+                let window = unsafeDowncast(windowRef, to: AXUIElement.self)
+                var titleRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
+                   let title = titleRef as? String,
+                   !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    snippets.append("Window: \(title.prefix(200))")
+                }
+            }
+        }
+
+        if let element = focusedSafeElement() {
+            var valueRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+               let text = valueRef as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                // Take the tail near the end (most recent writing context).
+                let excerpt = text.count > 1_200 ? String(text.suffix(1_200)) : text
+                snippets.append("Nearby text: \(excerpt)")
+            }
+        }
+
+        guard !snippets.isEmpty else { return nil }
+        return String(snippets.joined(separator: "\n").prefix(maxCharacters))
+    }
+
+    /// Attempts direct Accessibility insertion (zero clipboard mutation) when the focused control supports it.
+    private static func tryDirectAXInsert(_ text: String) -> Bool {
+        guard let element = focusedSafeElement() else { return false }
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+              settable.boolValue else {
+            return false
+        }
+        return AXUIElementSetAttributeValue(
+            element,
+            kAXSelectedTextAttribute as CFString,
+            text as CFTypeRef
+        ) == .success
     }
 
     /// Inserts text into the captured target app via Cmd+V.
@@ -120,6 +183,17 @@ public enum AccessibilityBridge {
                 copyPlainForUser(text)
             }
             return .copiedOnly(reason: "App changed — copied (⌘V to paste)")
+        }
+
+        // Try direct AX insertion first (zero clipboard mutation) before falling back to Cmd+V.
+        if !text.isEmpty, tryDirectAXInsert(text) {
+            if pressEnter {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
+                    sendKeyCombo(keyCode: CGKeyCode(kVK_Return), flags: [])
+                }
+            }
+            return .pasted
         }
 
         let pasteboard = NSPasteboard.general

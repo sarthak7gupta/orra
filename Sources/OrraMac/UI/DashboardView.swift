@@ -271,10 +271,12 @@ private struct HistoryTab: View {
 
 private struct StylesTab: View {
     @Bindable var controller: AppController
+    @State private var newRuleApp = ""
+    @State private var newRuleStyle: DictationStyle = .chat
 
     var body: some View {
         Form {
-            Section("Active Style") {
+            Section("Default Style") {
                 Picker("Style", selection: $controller.settings.style) {
                     ForEach(DictationStyle.allCases) { style in
                         Text(style.displayName).tag(style)
@@ -290,6 +292,54 @@ private struct StylesTab: View {
                     Text(controller.settings.style.systemInstruction)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+            }
+
+            Section("App-Aware Styles & Screen Context") {
+                Toggle("Auto-switch style by frontmost app", isOn: $controller.settings.appAwareStylesEnabled)
+                    .onChange(of: controller.settings.appAwareStylesEnabled) { _, _ in controller.persistSettings() }
+                Text("Automatically applies Chat in Slack/Messages, Email in Mail, AI Prompt in Cursor/Terminal, and Notes in Obsidian/Notes.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Toggle("Opt-in Screen Context (auto-spell names & terms on screen)", isOn: $controller.settings.includeScreenContext)
+                    .onChange(of: controller.settings.includeScreenContext) { _, _ in controller.persistSettings() }
+                Text("Reads active window title & nearby text (never password fields or password managers like 1Password/Keychain).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    TextField("App name or bundle ID (e.g. Linear)", text: $newRuleApp)
+                    Picker("", selection: $newRuleStyle) {
+                        ForEach(DictationStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                    Button("Add Rule") {
+                        let app = newRuleApp.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !app.isEmpty else { return }
+                        controller.settings.appStyleRules.append(AppStyleRule(appIdentifier: app, style: newRuleStyle))
+                        controller.persistSettings()
+                        newRuleApp = ""
+                    }
+                }
+
+                ForEach(controller.settings.appStyleRules) { rule in
+                    HStack {
+                        Text(rule.appIdentifier).bold()
+                        Image(systemName: "arrow.right").font(.caption)
+                        Text(rule.style.displayName).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(role: .destructive) {
+                            controller.settings.appStyleRules.removeAll { $0.id == rule.id }
+                            controller.persistSettings()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
                 }
             }
 
@@ -423,7 +473,7 @@ private struct ProvidersMicTab: View {
                     .onChange(of: controller.settings.preserveClipboard) { _, _ in controller.persistSettings() }
             }
 
-            Section("Microphone") {
+            Section("Microphone & Audio Hygiene") {
                 Picker("Input Device", selection: $controller.settings.preferredMicUID) {
                     Text("System Default").tag("")
                     ForEach(controller.inputDevices) { device in
@@ -431,6 +481,12 @@ private struct ProvidersMicTab: View {
                     }
                 }
                 .onChange(of: controller.settings.preferredMicUID) { _, _ in controller.persistSettings() }
+
+                Toggle("AirPods HFP Protection (prefer Built-in Mic over Bluetooth)", isOn: $controller.settings.avoidBluetoothHFP)
+                    .onChange(of: controller.settings.avoidBluetoothHFP) { _, _ in controller.persistSettings() }
+
+                Toggle("Auto-duck system audio while dictating", isOn: $controller.settings.autoDuckAudio)
+                    .onChange(of: controller.settings.autoDuckAudio) { _, _ in controller.persistSettings() }
 
                 Button("Refresh Microphones") {
                     controller.refreshDevices()

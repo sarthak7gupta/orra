@@ -266,6 +266,12 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var wakePhrase: String
     public var preserveClipboard: Bool
     public var preferredMicUID: String // "" means system default
+    public var avoidBluetoothHFP: Bool
+    public var autoDuckAudio: Bool
+    public var appAwareStylesEnabled: Bool
+    public var includeScreenContext: Bool
+    public var appStyleRules: [AppStyleRule]
+    public var excludedBundleIDs: [String]
 
     public var dictionary: [DictionaryEntry]
     public var snippets: [SnippetEntry]
@@ -284,6 +290,12 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         wakePhrase: String = "Hey Orra",
         preserveClipboard: Bool = true,
         preferredMicUID: String = "",
+        avoidBluetoothHFP: Bool = true,
+        autoDuckAudio: Bool = false,
+        appAwareStylesEnabled: Bool = true,
+        includeScreenContext: Bool = false,
+        appStyleRules: [AppStyleRule] = [],
+        excludedBundleIDs: [String] = [],
         dictionary: [DictionaryEntry] = [],
         snippets: [SnippetEntry] = []
     ) {
@@ -300,6 +312,12 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.wakePhrase = wakePhrase
         self.preserveClipboard = preserveClipboard
         self.preferredMicUID = preferredMicUID
+        self.avoidBluetoothHFP = avoidBluetoothHFP
+        self.autoDuckAudio = autoDuckAudio
+        self.appAwareStylesEnabled = appAwareStylesEnabled
+        self.includeScreenContext = includeScreenContext
+        self.appStyleRules = appStyleRules
+        self.excludedBundleIDs = excludedBundleIDs
         self.dictionary = dictionary
         self.snippets = snippets
     }
@@ -308,7 +326,11 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         case triggerKey, sttProvider, sttModel, sttCustomBaseURL
         case llmProvider, llmModel, llmCustomBaseURL
         case style, customStylePrompt, language, wakePhrase
-        case preserveClipboard, preferredMicUID, dictionary, snippets
+        case preserveClipboard, preferredMicUID
+        case avoidBluetoothHFP, autoDuckAudio
+        case appAwareStylesEnabled, includeScreenContext
+        case appStyleRules, excludedBundleIDs
+        case dictionary, snippets
     }
 
     /// Forward-compatible decoder: missing keys or unknown enum values fall back to safe defaults
@@ -337,6 +359,12 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.wakePhrase = try c.decodeIfPresent(String.self, forKey: .wakePhrase) ?? defaults.wakePhrase
         self.preserveClipboard = try c.decodeIfPresent(Bool.self, forKey: .preserveClipboard) ?? defaults.preserveClipboard
         self.preferredMicUID = try c.decodeIfPresent(String.self, forKey: .preferredMicUID) ?? defaults.preferredMicUID
+        self.avoidBluetoothHFP = try c.decodeIfPresent(Bool.self, forKey: .avoidBluetoothHFP) ?? defaults.avoidBluetoothHFP
+        self.autoDuckAudio = try c.decodeIfPresent(Bool.self, forKey: .autoDuckAudio) ?? defaults.autoDuckAudio
+        self.appAwareStylesEnabled = try c.decodeIfPresent(Bool.self, forKey: .appAwareStylesEnabled) ?? defaults.appAwareStylesEnabled
+        self.includeScreenContext = try c.decodeIfPresent(Bool.self, forKey: .includeScreenContext) ?? defaults.includeScreenContext
+        self.appStyleRules = try c.decodeIfPresent([AppStyleRule].self, forKey: .appStyleRules) ?? defaults.appStyleRules
+        self.excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? defaults.excludedBundleIDs
         self.dictionary = try c.decodeIfPresent([DictionaryEntry].self, forKey: .dictionary) ?? defaults.dictionary
         self.snippets = try c.decodeIfPresent([SnippetEntry].self, forKey: .snippets) ?? defaults.snippets
     }

@@ -510,8 +510,7 @@ public struct DictationProcessor: Sendable {
         settings: OrraSettings,
         stt: STTProvider,
         resolveLLM: @Sendable () throws -> LLMProvider?,
-        selectedText: String? = nil,
-        activeAppName: String? = nil,
+        context: DictationContext = DictationContext(),
         onStage: (@Sendable (ProcessingStage) -> Void)? = nil
     ) async throws -> PipelineResult {
         onStage?(.transcribing)
@@ -535,8 +534,16 @@ public struct DictationProcessor: Sendable {
             )
         }
 
+        let effectiveStyle = AppContextResolver.resolveStyle(
+            defaultStyle: settings.style,
+            appAwareEnabled: settings.appAwareStylesEnabled,
+            customRules: settings.appStyleRules,
+            bundleID: context.bundleID,
+            appName: context.appName
+        )
+
         // Raw style returns verbatim transcription without LLM rewrite or command interception.
-        if settings.style == .raw {
+        if effectiveStyle == .raw {
             return PipelineResult(
                 rawTranscript: rawTranscript,
                 finalText: rawTranscript,
@@ -557,8 +564,8 @@ public struct DictationProcessor: Sendable {
             onStage?(.polishing)
             let prompt = TextPipeline.buildCommandModePrompt(
                 instruction: commandMatch.instruction,
-                selectedText: selectedText,
-                activeAppName: activeAppName
+                selectedText: context.selectedText,
+                activeAppName: context.appName
             )
             let rewritten = try await llm.complete(prompt: prompt)
             return PipelineResult(
@@ -579,10 +586,11 @@ public struct DictationProcessor: Sendable {
             onStage?(.polishing)
             let prompt = TextPipeline.buildCleanupPrompt(
                 transcript: processed,
-                style: settings.style,
+                style: effectiveStyle,
                 customStylePrompt: settings.customStylePrompt,
                 dictionary: settings.dictionary,
-                activeAppName: activeAppName
+                activeAppName: context.appName,
+                screenContext: settings.includeScreenContext ? context.screenContext : nil
             )
             processed = try await llm.complete(prompt: prompt)
         }

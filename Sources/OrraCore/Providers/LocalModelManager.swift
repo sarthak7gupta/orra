@@ -306,13 +306,25 @@ public struct LocalWhisperSTTProvider: STTProvider {
                 return timedOut
             }
 
+            func terminateWithEscalation(_ proc: Process) {
+                guard proc.isRunning else { return }
+                let pid = proc.processIdentifier
+                proc.terminate()
+                // Escalate to SIGKILL after 1s if an unresponsive subprocess ignores SIGTERM.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0) {
+                    if proc.isRunning && pid > 0 {
+                        kill(pid, SIGKILL)
+                    }
+                }
+            }
+
             func set(_ proc: Process) {
                 lock.lock()
                 process = proc
                 let shouldTerminate = cancelled || timedOut
                 lock.unlock()
-                if shouldTerminate && proc.isRunning {
-                    proc.terminate()
+                if shouldTerminate {
+                    terminateWithEscalation(proc)
                 }
             }
 
@@ -321,8 +333,8 @@ public struct LocalWhisperSTTProvider: STTProvider {
                 cancelled = true
                 let proc = process
                 lock.unlock()
-                if let proc, proc.isRunning {
-                    proc.terminate()
+                if let proc {
+                    terminateWithEscalation(proc)
                 }
             }
 
@@ -331,8 +343,8 @@ public struct LocalWhisperSTTProvider: STTProvider {
                 timedOut = true
                 let proc = process
                 lock.unlock()
-                if let proc, proc.isRunning {
-                    proc.terminate()
+                if let proc {
+                    terminateWithEscalation(proc)
                 }
             }
         }
@@ -385,6 +397,11 @@ public struct LocalWhisperSTTProvider: STTProvider {
                         try? stderrPipe.fileHandleForWriting.close()
                         continuation.resume(throwing: OrraError.localRuntimeMissing(error.localizedDescription))
                         return
+                    }
+
+                    // Handle cancellation that arrived right before process.run() launched.
+                    if box.wasCancelled || box.didTimeout {
+                        box.terminateWithEscalation(process)
                     }
 
                     process.waitUntilExit()

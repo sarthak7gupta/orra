@@ -38,6 +38,7 @@ public final class AppController {
     public let modelManager = LocalModelManager()
     private var downloadTokens: [LocalWhisperModel: UUID] = [:]
     private let recorder = AudioRecorder()
+    private let ducker = AudioDuckingController()
     private let processor = DictationProcessor()
     private let pill = FloatingPillController()
     private let hotkeyMonitor = GlobalHotkeyMonitor()
@@ -286,6 +287,7 @@ public final class AppController {
         processingTask = nil
         isProcessing = false
         recorder.cancel()
+        ducker.restore()
         isRecording = false
         hotkeyMonitor.syncIdle()
         statusText = "Ready"
@@ -360,13 +362,20 @@ public final class AppController {
         }
 
         do {
-            try recorder.start(preferredDeviceUID: settings.preferredMicUID)
+            try recorder.start(
+                preferredDeviceUID: settings.preferredMicUID,
+                avoidBluetoothHFP: settings.avoidBluetoothHFP
+            )
+            if settings.autoDuckAudio {
+                ducker.duck()
+            }
             isRecording = true
             lastError = nil
             statusText = handsFree ? "Listening (Hands-Free)" : "Listening"
             pill.show(state: .listening(handsFree: handsFree))
             return true
         } catch {
+            ducker.restore()
             lastError = error.localizedDescription
             statusText = "Mic error"
             pill.show(state: .error(error.localizedDescription))
@@ -377,6 +386,7 @@ public final class AppController {
     private func stopAndTranscribe() {
         guard isRecording else { return }
         isRecording = false
+        ducker.restore()
 
         let captured: AudioCaptureResult
         do {
@@ -396,11 +406,35 @@ public final class AppController {
 
         let currentSettings = settings
         let target = AccessibilityBridge.captureFrontmostTarget()
-        // Only inspect AX selection when Command Mode is configured (non-empty wake phrase + LLM enabled).
-        let canUseCommandMode = !currentSettings.wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isExcludedApp = AppContextResolver.isExcluded(
+            bundleID: target.bundleID,
+            userExcluded: currentSettings.excludedBundleIDs
+        )
+        let effectiveStyle = AppContextResolver.resolveStyle(
+            defaultStyle: currentSettings.style,
+            appAwareEnabled: currentSettings.appAwareStylesEnabled,
+            customRules: currentSettings.appStyleRules,
+            bundleID: target.bundleID,
+            appName: target.appName
+        )
+
+        // Never inspect AX selection or screen context on excluded apps (e.g., 1Password, Keychain).
+        let canUseCommandMode = !isExcludedApp
+            && !currentSettings.wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && currentSettings.llmProvider != .none
-            && currentSettings.style != .raw
+            && effectiveStyle != .raw
         let selectedText = canUseCommandMode ? AccessibilityBridge.readSelectedText() : nil
+
+        let screenContext: String? = (currentSettings.includeScreenContext && !isExcludedApp && effectiveStyle != .raw)
+            ? AccessibilityBridge.readScreenContext(targetPID: target.pid)
+            : nil
+
+        let dictationContext = DictationContext(
+            appName: target.appName,
+            bundleID: target.bundleID,
+            selectedText: selectedText,
+            screenContext: screenContext
+        )
 
         isProcessing = true
         statusText = "Transcribing…"
@@ -437,8 +471,7 @@ public final class AppController {
                     resolveLLM: {
                         try ProviderFactory.makeLLM(settings: currentSettings, secrets: keychain)
                     },
-                    selectedText: selectedText,
-                    activeAppName: target.appName,
+                    context: dictationContext,
                     onStage: { [weak self] stage in
                         Task { @MainActor in
                             guard let self,
@@ -483,7 +516,7 @@ public final class AppController {
                 let entry = HistoryEntry(
                     rawText: result.rawTranscript,
                     finalText: result.finalText,
-                    style: currentSettings.style,
+                    style: effectiveStyle,
                     durationSeconds: result.durationSeconds,
                     wasCommandMode: result.wasCommandMode
                 )
