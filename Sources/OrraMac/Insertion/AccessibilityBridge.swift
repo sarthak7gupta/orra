@@ -15,6 +15,20 @@ public struct TargetAppContext: Sendable, Equatable {
     }
 }
 
+public struct TextFieldCursorContext: Sendable, Equatable {
+    public let prefix: String
+    public let suffix: String
+    public let caretRectAX: CGRect?
+    public let fieldRectAX: CGRect?
+
+    public init(prefix: String, suffix: String, caretRectAX: CGRect?, fieldRectAX: CGRect?) {
+        self.prefix = prefix
+        self.suffix = suffix
+        self.caretRectAX = caretRectAX
+        self.fieldRectAX = fieldRectAX
+    }
+}
+
 public enum InsertionOutcome: Equatable, Sendable {
     case pasted
     case copiedOnly(reason: String)
@@ -181,6 +195,115 @@ public enum AccessibilityBridge {
             guard !snippets.isEmpty else { return nil }
             return String(snippets.joined(separator: "\n").prefix(maxCharacters))
         }
+    }
+
+    /// Reads bounded prefix & suffix around the collapsed text caret in `expectedPID`, plus caret/field rects
+    /// for rendering inline ghost text (or a fallback anchored suggestion pill in Electron/web apps).
+    /// Strictly skips `AXSecureTextField` and active non-empty text selections.
+    public static func readCursorContext(
+        expectedPID: pid_t?,
+        maxPrefix: Int = 500,
+        maxSuffix: Int = 200
+    ) -> TextFieldCursorContext? {
+        guard let pid = expectedPID,
+              case .safe(let element, _) = inspectFocusedElement(expectedPID: pid) else {
+            return nil
+        }
+
+        var rangeRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(
+            element,
+            kAXSelectedTextRangeAttribute as CFString,
+            &rangeRef
+        ) == .success,
+              let rangeRef,
+              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
+            return nil
+        }
+
+        var selectedRange = CFRange(location: 0, length: 0)
+        let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
+        guard AXValueGetValue(axRangeVal, .cfRange, &selectedRange),
+              selectedRange.length == 0,
+              selectedRange.location > 0 else {
+            return nil
+        }
+
+        let caretLoc = selectedRange.location
+        let prefixStart = max(0, caretLoc - maxPrefix)
+        let prefixLen = caretLoc - prefixStart
+
+        let totalChars = characterCount(of: element) ?? caretLoc
+        let suffixLen = max(0, min(maxSuffix, totalChars - caretLoc))
+
+        guard let prefix = readRange(from: element, location: prefixStart, length: prefixLen) else {
+            return nil
+        }
+        let suffix = suffixLen > 0 ? (readRange(from: element, location: caretLoc, length: suffixLen) ?? "") : ""
+
+        var caretRect: CGRect?
+        var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
+        if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
+            var boundsRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                kAXBoundsForRangeParameterizedAttribute as CFString,
+                caretRangeAX,
+                &boundsRef
+            ) == .success,
+               let boundsRef,
+               CFGetTypeID(boundsRef) == AXValueGetTypeID() {
+                var rect = CGRect.zero
+                let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
+                if AXValueGetValue(boundsVal, .cgRect, &rect),
+                   rect.height > 2, rect.height < 120,
+                   rect.origin.x.isFinite, rect.origin.y.isFinite {
+                    caretRect = rect
+                }
+            }
+        }
+
+        var fieldRect: CGRect?
+        var posRef: CFTypeRef?
+        var sizeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posRef) == .success,
+           AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef) == .success,
+           let posRef, let sizeRef,
+           CFGetTypeID(posRef) == AXValueGetTypeID(),
+           CFGetTypeID(sizeRef) == AXValueGetTypeID() {
+            var pos = CGPoint.zero
+            var size = CGSize.zero
+            let posVal = unsafeDowncast(posRef, to: AXValue.self)
+            let sizeVal = unsafeDowncast(sizeRef, to: AXValue.self)
+            if AXValueGetValue(posVal, .cgPoint, &pos),
+               AXValueGetValue(sizeVal, .cgSize, &size),
+               size.width > 10, size.height > 10 {
+                fieldRect = CGRect(origin: pos, size: size)
+            }
+        }
+
+        return TextFieldCursorContext(
+            prefix: prefix,
+            suffix: suffix,
+            caretRectAX: caretRect,
+            fieldRectAX: fieldRect
+        )
+    }
+
+    private static func readRange(from element: AXUIElement, location: Int, length: Int) -> String? {
+        guard length > 0 else { return "" }
+        var cfRange = CFRange(location: location, length: length)
+        guard let axRange = AXValueCreate(.cfRange, &cfRange) else { return nil }
+        var textRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            kAXStringForRangeParameterizedAttribute as CFString,
+            axRange,
+            &textRef
+        ) == .success, let str = textRef as? String else {
+            return nil
+        }
+        return str
     }
 
     /// Reads at most `maxLength` trailing characters via parameterized range query (never pulls multi-MB `kAXValue`).

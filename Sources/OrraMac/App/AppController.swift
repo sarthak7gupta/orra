@@ -42,6 +42,7 @@ public final class AppController {
     private let processor = DictationProcessor()
     private let pill = FloatingPillController()
     private let hotkeyMonitor = GlobalHotkeyMonitor()
+    private let autocomplete: AutocompleteCoordinator
 
     private var processingTask: Task<Void, Never>?
     private var processingGeneration: UInt64 = 0
@@ -51,7 +52,16 @@ public final class AppController {
         let loaded = store.loadSettings()
         self.settings = loaded
         self.history = store.loadHistory()
+        self.autocomplete = AutocompleteCoordinator(keychain: keychain)
         hotkeyMonitor.setTriggerKey(loaded.triggerKey)
+
+        autocomplete.settingsProvider = { [weak self] in
+            self?.settings ?? OrraSettings()
+        }
+        autocomplete.isDictatingProvider = { [weak self] in
+            guard let self else { return false }
+            return self.isRecording || self.isProcessing
+        }
 
         recorder.setOnLevelUpdate { [weak self] level in
             Task { @MainActor in
@@ -61,6 +71,9 @@ public final class AppController {
 
         hotkeyMonitor.onAction = { [weak self] action in
             self?.handleGestureAction(action)
+        }
+        hotkeyMonitor.onTypingEvent = { [weak self] event in
+            self?.autocomplete.handleKeyDown(event) ?? false
         }
 
         installSystemObservers()
@@ -115,7 +128,16 @@ public final class AppController {
                 self?.ducker.restore()
             }
         }
-        observers = [sleepObs, resignObs, lockObs, activeObs, terminateObs]
+        let appSwitchObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.autocomplete.dismiss()
+            }
+        }
+        observers = [sleepObs, resignObs, lockObs, activeObs, terminateObs, appSwitchObs]
     }
 
     // MARK: - Permissions & Hardware
@@ -256,6 +278,9 @@ public final class AppController {
 
     public func persistSettings() {
         hotkeyMonitor.setTriggerKey(settings.triggerKey)
+        if !settings.autocomplete.enabled {
+            autocomplete.dismiss()
+        }
         store.saveSettings(settings)
     }
 
@@ -295,6 +320,7 @@ public final class AppController {
         processingTask?.cancel()
         processingTask = nil
         isProcessing = false
+        autocomplete.dismiss()
         recorder.cancel()
         ducker.restore()
         isRecording = false
@@ -372,6 +398,7 @@ public final class AppController {
         }
 
         do {
+            autocomplete.dismiss()
             try recorder.start(
                 preferredDeviceUID: settings.preferredMicUID,
                 avoidBluetoothHFP: settings.avoidBluetoothHFP

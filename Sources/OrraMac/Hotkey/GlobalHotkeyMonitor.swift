@@ -43,6 +43,9 @@ public final class GlobalHotkeyMonitor {
     private var doubleTapTimer: DispatchWorkItem?
 
     public var onAction: ((TalkGestureAction) -> Void)?
+    /// Optional hook for Tab-autocomplete keystroke handling (only called when not dictating).
+    /// Returns `true` to consume the keystroke (e.g., Tab to accept or Esc to dismiss ghost text).
+    public var onTypingEvent: ((TypingKeyEvent) -> Bool)?
 
     public init(triggerKey: TalkTriggerKey = .fnGlobe) {
         self.triggerKey = triggerKey
@@ -213,13 +216,24 @@ public final class GlobalHotkeyMonitor {
                 if action != .none {
                     emitActionAsync(action)
                 }
-                // Consume Escape only while Orra had an active recording.
-                return isActiveTap && wasActive
+                if wasActive {
+                    // Consume Escape while Orra had an active recording.
+                    return isActiveTap
+                }
+                // Otherwise let autocomplete handle Escape if a ghost suggestion is visible.
+                if let onTypingEvent, onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
+                    return isActiveTap
+                }
+                return false
             } else if isTriggerDown || stateMachine.state != .idle {
                 let action = stateMachine.handleOtherKeyDown()
                 if action != .none {
                     doubleTapTimer?.cancel()
                     emitActionAsync(action)
+                }
+            } else if let onTypingEvent {
+                if onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
+                    return isActiveTap
                 }
             }
         }

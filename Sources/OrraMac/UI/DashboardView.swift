@@ -7,6 +7,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
     case home = "Home"
     case history = "History"
     case styles = "Styles"
+    case autocomplete = "Autocomplete"
     case dictionary = "Dictionary & Snippets"
     case providers = "Providers & Mic"
 
@@ -17,6 +18,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
         case .home: return "waveform"
         case .history: return "clock"
         case .styles: return "textformat"
+        case .autocomplete: return "sparkles"
         case .dictionary: return "book.closed"
         case .providers: return "slider.horizontal.3"
         }
@@ -44,6 +46,8 @@ struct DashboardView: View {
                     HistoryTab(controller: controller)
                 case .styles:
                     StylesTab(controller: controller)
+                case .autocomplete:
+                    AutocompleteTab(controller: controller)
                 case .dictionary:
                     DictionarySnippetsTab(controller: controller)
                 case .providers:
@@ -395,6 +399,133 @@ private struct StylesTab: View {
         }
         .formStyle(.grouped)
         .padding(8)
+    }
+}
+
+// MARK: - Autocomplete
+
+private struct AutocompleteTab: View {
+    @Bindable var controller: AppController
+    @State private var apiKeyInput = ""
+    @State private var savedBadge = false
+    @State private var newDisabledBundle = ""
+
+    var body: some View {
+        Form {
+            Section("Context-Aware Tab Autocomplete") {
+                Toggle("Enable inline Tab autocomplete", isOn: $controller.settings.autocomplete.enabled)
+                    .onChange(of: controller.settings.autocomplete.enabled) { _, _ in controller.persistSettings() }
+
+                Text("Suggests short context-aware completions when you pause typing. Auto-disabled in IDEs (Cursor, Xcode, VS Code, JetBrains), terminals, and password fields/managers.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Picker("Accept Key", selection: $controller.settings.autocomplete.acceptKey) {
+                    ForEach(AutocompleteAcceptKey.allCases) { key in
+                        Text(key.displayName).tag(key)
+                    }
+                }
+                .onChange(of: controller.settings.autocomplete.acceptKey) { _, _ in controller.persistSettings() }
+
+                HStack {
+                    Text("Pause Debounce: \(controller.settings.autocomplete.debounceMilliseconds) ms")
+                    Slider(
+                        value: Binding(
+                            get: { Double(controller.settings.autocomplete.debounceMilliseconds) },
+                            set: {
+                                controller.settings.autocomplete.debounceMilliseconds = Int($0)
+                                controller.persistSettings()
+                            }
+                        ),
+                        in: 150...800,
+                        step: 25
+                    )
+                }
+            }
+
+            Section("Dedicated Fast Model") {
+                Picker("Provider", selection: $controller.settings.autocomplete.provider) {
+                    ForEach(LLMProviderKind.allCases.filter { $0 != .none }) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+                .onChange(of: controller.settings.autocomplete.provider) { _, newValue in
+                    controller.settings.autocomplete.model = newValue == .groq ? "llama-3.1-8b-instant" : newValue.defaultModel
+                    controller.persistSettings()
+                    loadKey()
+                }
+
+                TextField("Fast Model", text: $controller.settings.autocomplete.model)
+                    .onChange(of: controller.settings.autocomplete.model) { _, _ in controller.persistSettings() }
+
+                if controller.settings.autocomplete.provider == .customOpenAI {
+                    TextField("Base URL (https:// or http://localhost)", text: $controller.settings.autocomplete.customBaseURL)
+                        .onChange(of: controller.settings.autocomplete.customBaseURL) { _, _ in
+                            controller.persistSettings()
+                            loadKey()
+                        }
+                }
+
+                if controller.settings.autocomplete.provider.requiresAPIKey || controller.settings.autocomplete.provider == .customOpenAI {
+                    HStack {
+                        SecureField("API Key (shared in macOS Keychain)", text: $apiKeyInput)
+                        Button(savedBadge ? "Saved ✓" : "Save Key") {
+                            let account = ProviderFactory.apiKeyAccount(
+                                forLLM: controller.settings.autocomplete.provider,
+                                customBaseURL: controller.settings.autocomplete.customBaseURL
+                            )
+                            if controller.saveAPIKey(apiKeyInput, forAccount: account) {
+                                savedBadge = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    savedBadge = false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section("Disabled Apps (In Addition to IDEs & Terminals)") {
+                HStack {
+                    TextField("Bundle ID (e.g. com.apple.Numbers)", text: $newDisabledBundle)
+                    Button("Disable") {
+                        let bundle = newDisabledBundle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !bundle.isEmpty else { return }
+                        if !controller.settings.autocomplete.disabledBundleIDs.contains(where: {
+                            $0.caseInsensitiveCompare(bundle) == .orderedSame
+                        }) {
+                            controller.settings.autocomplete.disabledBundleIDs.append(bundle)
+                            controller.persistSettings()
+                        }
+                        newDisabledBundle = ""
+                    }
+                }
+                ForEach(controller.settings.autocomplete.disabledBundleIDs, id: \.self) { bundle in
+                    HStack {
+                        Text(bundle).font(.callout.monospaced())
+                        Spacer()
+                        Button(role: .destructive) {
+                            controller.settings.autocomplete.disabledBundleIDs.removeAll { $0 == bundle }
+                            controller.persistSettings()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { loadKey() }
+    }
+
+    private func loadKey() {
+        let account = ProviderFactory.apiKeyAccount(
+            forLLM: controller.settings.autocomplete.provider,
+            customBaseURL: controller.settings.autocomplete.customBaseURL
+        )
+        apiKeyInput = controller.apiKey(forAccount: account)
     }
 }
 
