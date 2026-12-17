@@ -8,6 +8,7 @@ public final class GhostSuggestionModel {
     public var text: String = ""
     public var acceptBadge: String = "⇥"
     public var isVisible: Bool = false
+    public var isInlineAtCaret: Bool = false
 }
 
 /// Non-activating floating NSPanel that displays context-aware ghost completion text
@@ -29,12 +30,13 @@ public final class GhostSuggestionController {
         model.text = suggestion
         model.acceptBadge = acceptKey.badgeSymbol
         model.isVisible = true
+        model.isInlineAtCaret = caretRectAX != nil
 
         let panel = ensurePanel()
-        let font = NSFont.systemFont(ofSize: 12.5)
+        let font = NSFont.systemFont(ofSize: 13.5)
         let measured = (suggestion as NSString).size(withAttributes: [.font: font]).width
-        let estimatedWidth = min(440, max(120, ceil(measured) + 58))
-        let height: CGFloat = 32
+        let estimatedWidth = min(440, max(96, ceil(measured) + 46))
+        let height: CGFloat = caretRectAX != nil ? 24 : 30
         panel.setContentSize(NSSize(width: estimatedWidth, height: height))
 
         let origin = computeAppKitOrigin(
@@ -68,7 +70,7 @@ public final class GhostSuggestionController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
 
@@ -130,28 +132,30 @@ private struct GhostSuggestionView: View {
     let model: GhostSuggestionModel
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Text(model.text)
-                .font(.system(size: 13))
-                .foregroundStyle(.white.opacity(0.68))
+                .font(.system(size: 13.5))
+                .foregroundStyle(Color.secondary.opacity(0.78))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text(model.acceptBadge)
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.88))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(Color.secondary.opacity(0.85))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Color.secondary.opacity(0.18), in: RoundedRectangle(cornerRadius: 3.5))
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(Color.black.opacity(0.76))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-                )
-        )
+        .padding(.horizontal, model.isInlineAtCaret ? 2 : 8)
+        .padding(.vertical, model.isInlineAtCaret ? 1 : 4)
+        .background {
+            if !model.isInlineAtCaret {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1)
+                    )
+            }
+        }
     }
 }

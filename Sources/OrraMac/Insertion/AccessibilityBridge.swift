@@ -279,27 +279,7 @@ public enum AccessibilityBridge {
                 if let prefix = readRange(from: element, location: prefixStart, length: prefixLen) {
                     let suffix = suffixLen > 0 ? (readRange(from: element, location: caretLoc, length: suffixLen) ?? "") : ""
 
-                    var caretRect: CGRect?
-                    var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
-                    if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
-                        var boundsRef: CFTypeRef?
-                        if AXUIElementCopyParameterizedAttributeValue(
-                            element,
-                            kAXBoundsForRangeParameterizedAttribute as CFString,
-                            caretRangeAX,
-                            &boundsRef
-                        ) == .success,
-                           let boundsRef,
-                           CFGetTypeID(boundsRef) == AXValueGetTypeID() {
-                            var rect = CGRect.zero
-                            let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
-                            if AXValueGetValue(boundsVal, .cgRect, &rect),
-                               rect.height > 2, rect.height < 120,
-                               rect.origin.x.isFinite, rect.origin.y.isFinite {
-                                caretRect = rect
-                            }
-                        }
-                    }
+                    let caretRect = readCaretRect(from: element, caretLocation: caretLoc)
 
                     return TextFieldCursorContext(
                         prefix: prefix,
@@ -316,14 +296,71 @@ public enum AccessibilityBridge {
         // Fallback for Electron / WhatsApp / Chromium web fields where kAXSelectedTextRangeAttribute is unsupported.
         if let fb = fallbackPrefix, !fb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let bounded = fb.count > maxPrefix ? String(fb.suffix(maxPrefix)) : fb
+            let markerCaretRect = readCaretRect(from: element, caretLocation: nil)
             return TextFieldCursorContext(
                 prefix: bounded,
                 suffix: "",
                 caretLocation: -1,
-                caretRectAX: nil,
+                caretRectAX: markerCaretRect,
                 fieldRectAX: fieldRect,
                 elementBox: AXElementBox(element)
             )
+        }
+        return nil
+    }
+
+    /// Reads the exact caret bounding box in screen (AX top-left) coordinates.
+    /// Tries standard Cocoa `AXBoundsForRange` first, then Chromium/Electron/WebKit `AXSelectedTextMarkerRange`
+    /// + `AXBoundsForTextMarkerRange` so inline ghost text lands right at the cursor in web/Electron apps.
+    private static func readCaretRect(from element: AXUIElement, caretLocation: Int?) -> CGRect? {
+        if let caretLoc = caretLocation {
+            var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
+            if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
+                var boundsRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    element,
+                    kAXBoundsForRangeParameterizedAttribute as CFString,
+                    caretRangeAX,
+                    &boundsRef
+                ) == .success,
+                   let boundsRef,
+                   CFGetTypeID(boundsRef) == AXValueGetTypeID() {
+                    var rect = CGRect.zero
+                    let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
+                    if AXValueGetValue(boundsVal, .cgRect, &rect),
+                       rect.height > 2, rect.height < 120,
+                       rect.origin.x.isFinite, rect.origin.y.isFinite {
+                        return rect
+                    }
+                }
+            }
+        }
+
+        // Chromium / Electron / WebKit AXTextMarker caret bounds.
+        var markerRangeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(
+            element,
+            "AXSelectedTextMarkerRange" as CFString,
+            &markerRangeRef
+        ) == .success,
+           let markerRangeRef {
+            var boundsRef: CFTypeRef?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element,
+                "AXBoundsForTextMarkerRange" as CFString,
+                markerRangeRef,
+                &boundsRef
+            ) == .success,
+               let boundsRef,
+               CFGetTypeID(boundsRef) == AXValueGetTypeID() {
+                var rect = CGRect.zero
+                let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
+                if AXValueGetValue(boundsVal, .cgRect, &rect),
+                   rect.height > 2, rect.height < 120,
+                   rect.origin.x.isFinite, rect.origin.y.isFinite {
+                    return rect
+                }
+            }
         }
         return nil
     }

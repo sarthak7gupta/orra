@@ -27,10 +27,34 @@ struct ManagedEngine: STTProvider, LLMProvider {
 
     func complete(prompt: PromptPair) async throws -> String {
         guard ManagedModel.text.contains(model) else { throw OrraError.localModelMissing("Text model") }
+
+        // Small local 1B models produce far more coherent inline completions from plain-text
+        // Input/Output format than JSON-wrapped prefix objects.
+        let effectiveSystem: String
+        let effectiveUser: String
+        if prompt.maxTokens != nil,
+           let data = prompt.user.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let prefix = json["prefix"] as? String {
+            let trimmedPrefix = String(prefix.suffix(260))
+            effectiveSystem = [
+                "You are an inline autocomplete engine. Complete the unfinished text naturally.",
+                "Output ONLY the next 3 to 8 words that continue directly after the text.",
+                "Never repeat words already typed. Never explain. Never write an unrelated sentence. Never use quotes.",
+                "Example 1:\nInput: Hey Maya, can we move the design \nOutput: review to Friday at 2 PM?",
+                "Example 2:\nInput: Let me know if you want me to \nOutput: send over the updated draft.",
+                "Example 3:\nInput: Thanks for sending over the updated \nOutput: spec, I will review it today."
+            ].joined(separator: "\n")
+            effectiveUser = "Input: \(trimmedPrefix)\nOutput:"
+        } else {
+            effectiveSystem = prompt.system
+            effectiveUser = prompt.user
+        }
+
         // Keep the prompt out of process arguments. Gemma folds the system turn into the user turn.
-        let input = try Self.temporaryFile(Data(prompt.user.utf8), extension: "txt")
+        let input = try Self.temporaryFile(Data(effectiveUser.utf8), extension: "txt")
         defer { try? FileManager.default.removeItem(at: input) }
-        let system = try Self.temporaryFile(Data(prompt.system.utf8), extension: "txt")
+        let system = try Self.temporaryFile(Data(effectiveSystem.utf8), extension: "txt")
         defer { try? FileManager.default.removeItem(at: system) }
         let maxOut = prompt.maxTokens ?? 2048
         let ctxSize = prompt.maxTokens != nil ? "2048" : "8192"
