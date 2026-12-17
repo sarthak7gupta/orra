@@ -115,4 +115,41 @@ struct ProviderTests {
             #expect(err.localizedDescription.contains("SECRET_ECHO_TOKEN_12345") == false)
         }
     }
+
+    @Test("OpenAICompatibleSTT and LLM format multipart/JSON requests and reject empty content")
+    func openAICompatibleSTTAndLLM() async throws {
+        let session = makeStubSession()
+
+        // STT multipart framing + headers
+        StubURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer gsk-test")
+            #expect(req.value(forHTTPHeaderField: "Content-Type")?.contains("multipart/form-data; boundary=") == true)
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"text":"Hello Orra"}"#.utf8))
+        }
+        let stt = OpenAICompatibleSTTProvider(
+            baseURL: "https://api.groq.com/openai/v1",
+            apiKey: "gsk-test",
+            model: "whisper-large-v3-turbo",
+            session: session
+        )
+        let transcript = try await stt.transcribe(wavData: WAVEncoder.encode(samples: [0, 1]), language: "en", hintPrompt: "Orra")
+        #expect(transcript == "Hello Orra")
+
+        // LLM whitespace-only response rejected
+        StubURLProtocol.handler = { req in
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (resp, Data(#"{"choices":[{"message":{"content":"   "}}]}"#.utf8))
+        }
+        let llm = OpenAICompatibleLLMProvider(
+            baseURL: "https://api.openai.com/v1",
+            apiKey: "sk-test",
+            model: "gpt-4o-mini",
+            session: session
+        )
+        await #expect(throws: OrraError.decodingError("Empty completion response.")) {
+            _ = try await llm.complete(prompt: PromptPair(system: "sys", user: "usr"))
+        }
+    }
 }

@@ -58,6 +58,7 @@ public final class GlobalHotkeyMonitor {
     }
 
     public func setTriggerKey(_ key: TalkTriggerKey) {
+        guard key != triggerKey else { return }
         triggerKey = key
         resetState()
     }
@@ -89,7 +90,14 @@ public final class GlobalHotkeyMonitor {
 
     @discardableResult
     public func start() -> Bool {
-        if eventTap != nil { return true }
+        // If we previously fell back to listenOnly and Accessibility is now granted, upgrade to defaultTap.
+        if eventTap != nil {
+            if !isActiveTap && AXIsProcessTrusted() {
+                stop()
+            } else {
+                return true
+            }
+        }
 
         let eventMask =
             (CGEventMask(1) << CGEventType.flagsChanged.rawValue) |
@@ -193,7 +201,7 @@ public final class GlobalHotkeyMonitor {
             }
 
             if action != .none {
-                onAction?(action)
+                emitActionAsync(action)
             }
             return false
         } else if type == .keyDown {
@@ -203,7 +211,7 @@ public final class GlobalHotkeyMonitor {
                 doubleTapTimer?.cancel()
                 let action = stateMachine.handleEscape()
                 if action != .none {
-                    onAction?(action)
+                    emitActionAsync(action)
                 }
                 // Consume Escape only while Orra had an active recording.
                 return isActiveTap && wasActive
@@ -211,11 +219,18 @@ public final class GlobalHotkeyMonitor {
                 let action = stateMachine.handleOtherKeyDown()
                 if action != .none {
                     doubleTapTimer?.cancel()
-                    onAction?(action)
+                    emitActionAsync(action)
                 }
             }
         }
         return false
+    }
+
+    /// Dispatches actions asynchronously so mic startup or AX reads never block the CGEventTap callback.
+    private func emitActionAsync(_ action: TalkGestureAction) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onAction?(action)
+        }
     }
 
     private func scheduleDoubleTapTimeout() {

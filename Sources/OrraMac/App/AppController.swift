@@ -35,6 +35,7 @@ public final class AppController {
     private let hotkeyMonitor = GlobalHotkeyMonitor()
 
     private var processingTask: Task<Void, Never>?
+    private var processingGeneration: UInt64 = 0
     private var observers: [NSObjectProtocol] = []
 
     public init() {
@@ -194,6 +195,7 @@ public final class AppController {
     }
 
     public func cancelEverything() {
+        processingGeneration &+= 1
         processingTask?.cancel()
         processingTask = nil
         isProcessing = false
@@ -309,11 +311,16 @@ public final class AppController {
         let processor = self.processor
 
         processingTask?.cancel()
+        processingGeneration &+= 1
+        let activeGeneration = processingGeneration
+
         processingTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                self.isProcessing = false
-                self.processingTask = nil
+                if self.processingGeneration == activeGeneration {
+                    self.isProcessing = false
+                    self.processingTask = nil
+                }
             }
 
             do {
@@ -330,7 +337,9 @@ public final class AppController {
                     activeAppName: target.appName,
                     onStage: { [weak self] stage in
                         Task { @MainActor in
-                            guard let self, self.isProcessing else { return }
+                            guard let self,
+                                  self.processingGeneration == activeGeneration,
+                                  self.isProcessing else { return }
                             switch stage {
                             case .transcribing:
                                 self.statusText = "Transcribing…"
@@ -343,7 +352,7 @@ public final class AppController {
                     }
                 )
 
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.processingGeneration == activeGeneration else { return }
 
                 self.statusText = "Ready"
                 self.lastError = nil
@@ -380,10 +389,11 @@ public final class AppController {
                 }
                 self.store.saveHistory(self.history)
             } catch is CancellationError {
+                guard self.processingGeneration == activeGeneration else { return }
                 self.statusText = "Ready"
                 self.pill.hide()
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.processingGeneration == activeGeneration else { return }
                 self.lastError = error.localizedDescription
                 self.statusText = "Error"
                 self.pill.show(state: .error(error.localizedDescription))

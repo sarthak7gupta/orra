@@ -106,9 +106,6 @@ public enum AccessibilityBridge {
     ) -> InsertionOutcome {
         guard !text.isEmpty || pressEnter else { return .nothingToInsert }
 
-        let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let destinationMatches = expectedTargetPID == nil || currentPID == expectedTargetPID
-
         if !isTrusted(prompt: false) {
             if !text.isEmpty {
                 copyPlainForUser(text)
@@ -116,7 +113,9 @@ public enum AccessibilityBridge {
             return .copiedOnly(reason: "Copied — enable Accessibility for auto-paste")
         }
 
-        if !destinationMatches {
+        // Fail closed if we don't have a known matching target PID.
+        guard let targetPID = expectedTargetPID,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
             if !text.isEmpty {
                 copyPlainForUser(text)
             }
@@ -124,7 +123,18 @@ public enum AccessibilityBridge {
         }
 
         let pasteboard = NSPasteboard.general
-        let snapshot: PasteboardSnapshot? = preserveClipboard ? snapshotPasteboard(pasteboard) : nil
+        var snapshot: PasteboardSnapshot?
+        if preserveClipboard {
+            guard let captured = snapshotPasteboard(pasteboard) else {
+                // Do not clobber a >10 MB or uncopyable clipboard; leave clipboard intact and notify user.
+                return .copiedOnly(reason: "Clipboard preserved (>10 MB) — see History")
+            }
+            snapshot = captured
+            // Re-verify destination PID after snapshotting.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
+                return .copiedOnly(reason: "App changed — see History")
+            }
+        }
 
         if !text.isEmpty {
             let item = NSPasteboardItem()
@@ -144,8 +154,7 @@ public enum AccessibilityBridge {
             if pressEnter {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     // Re-verify frontmost app right before submitting Return!
-                    let nowPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-                    guard expectedTargetPID == nil || nowPID == expectedTargetPID else { return }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
                     sendKeyCombo(keyCode: CGKeyCode(kVK_Return), flags: [])
                 }
             }
