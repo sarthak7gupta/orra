@@ -40,6 +40,7 @@ public final class GlobalHotkeyMonitor {
     private var stateMachine = TalkGestureStateMachine()
     private var triggerKey: TalkTriggerKey = .fnGlobe
     private var isTriggerDown = false
+    private var isControlDown = false
     private var doubleTapTimer: DispatchWorkItem?
 
     public var onAction: ((TalkGestureAction) -> Void)?
@@ -78,6 +79,7 @@ public final class GlobalHotkeyMonitor {
         doubleTapTimer?.cancel()
         doubleTapTimer = nil
         isTriggerDown = false
+        isControlDown = false
         let action = stateMachine.reset()
         if action != .none {
             onAction?(action)
@@ -90,6 +92,7 @@ public final class GlobalHotkeyMonitor {
         doubleTapTimer?.cancel()
         doubleTapTimer = nil
         isTriggerDown = false
+        isControlDown = false
         _ = stateMachine.reset()
     }
 
@@ -194,6 +197,7 @@ public final class GlobalHotkeyMonitor {
         }
         isActiveTap = false
         isTriggerDown = false
+        isControlDown = false
     }
 
     /// Returns `true` if the event should be swallowed (only effective when `isActiveTap == true`).
@@ -218,18 +222,39 @@ public final class GlobalHotkeyMonitor {
 
         if type == .flagsChanged {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+
+            if keyCode == Int64(kVK_Control) || keyCode == Int64(kVK_RightControl) {
+                let controlPressed = event.flags.contains(.maskControl)
+                let wasControlDown = isControlDown
+                isControlDown = controlPressed
+                if controlPressed && !wasControlDown && isTriggerDown && stateMachine.state != .handsFree {
+                    doubleTapTimer?.cancel()
+                    doubleTapTimer = nil
+                    let action = stateMachine.handleHandsFreeChordDown()
+                    if action != .none {
+                        emitActionAsync(action)
+                    }
+                }
+                return false
+            }
+
             guard keyCode == triggerKey.keyCode else { return false }
 
             let isPressed = triggerKey.isPressed(in: event.flags)
             guard isPressed != isTriggerDown else { return false }
             isTriggerDown = isPressed
+            isControlDown = event.flags.contains(.maskControl)
 
             doubleTapTimer?.cancel()
             doubleTapTimer = nil
 
             let action: TalkGestureAction
             if isPressed {
-                action = stateMachine.handleTalkKeyDown(at: now)
+                if event.flags.contains(.maskControl) && stateMachine.state != .handsFree {
+                    action = stateMachine.handleHandsFreeChordDown()
+                } else {
+                    action = stateMachine.handleTalkKeyDown(at: now)
+                }
             } else {
                 action = stateMachine.handleTalkKeyUp(at: now)
                 if case .awaitingSecondTap = stateMachine.state {

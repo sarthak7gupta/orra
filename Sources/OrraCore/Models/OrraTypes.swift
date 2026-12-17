@@ -14,6 +14,14 @@ public enum TalkTriggerKey: String, CaseIterable, Codable, Sendable, Identifiabl
         case .rightCommand: return "Right Command (⌘)"
         }
     }
+
+    public var shortName: String {
+        switch self {
+        case .fnGlobe: return "Fn"
+        case .rightOption: return "Right ⌥"
+        case .rightCommand: return "Right ⌘"
+        }
+    }
 }
 
 public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -42,17 +50,17 @@ public enum DictationStyle: String, CaseIterable, Codable, Sendable, Identifiabl
     public var systemInstruction: String {
         switch self {
         case .clean:
-            return "Clean up grammar, punctuation, and filler words while keeping the speaker's natural voice and meaning intact."
+            return "Light copy-edit only: remove fillers and fix grammar and punctuation while keeping every sentence and detail intact. Never summarize."
         case .email:
-            return "Format as a clear, concise, polite email with natural paragraph breaks."
+            return "Clean into polite email paragraphs keeping every date, amount, and request intact. Do not summarize or add a Subject line."
         case .chat:
-            return "Format as a casual, concise chat message. Keep it natural and avoid overly formal punctuation."
+            return "Clean into a natural, casual chat message keeping every question, point, and detail intact."
         case .aiPrompt:
-            return "Rewrite into a crisp, structured, zero-fluff prompt for an AI assistant. Resolve all self-corrections and use concise bullet points when multiple requirements are listed."
+            return "Clean into a clear prompt for an AI assistant, keeping every requirement, exact label, number, and file or symbol name verbatim."
         case .notes:
-            return "Format as clean, scannable bullet-point notes capturing every key detail."
+            return "Keep any opening sentence and format the spoken items as a bulleted list (`- ...`) without dropping any version, number, or detail."
         case .custom:
-            return "Follow the user's custom style instructions carefully."
+            return "Follow the user's custom style instructions carefully without omitting details."
         case .raw:
             return "Return the text verbatim without rewriting."
         }

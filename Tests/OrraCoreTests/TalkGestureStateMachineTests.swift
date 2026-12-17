@@ -108,4 +108,30 @@ struct TalkGestureStateMachineTests {
         #expect(sm.reset() == .cancelRecording)
         #expect(sm.state == .idle)
     }
+
+    @Test("Ctrl+Fn chord from idle starts hands-free and single Fn tap stops")
+    func handsFreeChordFromIdle() {
+        var sm = TalkGestureStateMachine()
+        #expect(sm.handleHandsFreeChordDown() == .startRecording(handsFree: true))
+        #expect(sm.state == .handsFree)
+        // Releasing Fn after the chord does not stop hands-free
+        #expect(sm.handleTalkKeyUp(at: 1.1) == .none)
+        // Repeated chord while already in hands-free is ignored
+        #expect(sm.handleHandsFreeChordDown() == .none)
+        #expect(sm.state == .handsFree)
+        // Single Fn press stops and transcribes
+        #expect(sm.handleTalkKeyDown(at: 3.0) == .stopAndTranscribe)
+        #expect(sm.state == .idle)
+    }
+
+    @Test("Fn-then-Ctrl chord during hold locks hands-free")
+    func handsFreeChordFromHold() {
+        var sm = TalkGestureStateMachine()
+        #expect(sm.handleTalkKeyDown(at: 1.0) == .startRecording(handsFree: false))
+        #expect(sm.handleHandsFreeChordDown() == .lockHandsFree)
+        #expect(sm.state == .handsFree)
+        #expect(sm.handleTalkKeyUp(at: 1.1) == .none)
+        #expect(sm.handleEscape() == .cancelRecording)
+        #expect(sm.state == .idle)
+    }
 }

@@ -497,7 +497,7 @@ public final class AppController {
                 hotkeyMonitor.syncIdle()
                 return
             }
-            pill.show(state: .listening(handsFree: true))
+            pill.show(state: .listening(handsFree: true, stopKeyLabel: settings.triggerKey.shortName))
             activity = "Listening (Hands-Free)"
         case .stopAndTranscribe:
             stopAndTranscribe()
@@ -562,7 +562,7 @@ public final class AppController {
             isRecording = true
             lastError = nil
             activity = handsFree ? "Listening (Hands-Free)" : "Listening"
-            pill.show(state: .listening(handsFree: handsFree))
+            pill.show(state: .listening(handsFree: handsFree, stopKeyLabel: settings.triggerKey.shortName))
             return true
         } catch {
             ducker.restore()

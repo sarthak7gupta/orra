@@ -82,6 +82,8 @@ struct TextPipelineTests {
         // Active app name MUST NOT enter privileged system prompt
         #expect(!pair.system.contains("EvilApp"))
         #expect(pair.system.contains("Orra"))
+        #expect(pair.system.contains("NEVER summarize"))
+        #expect(pair.system.contains("Examples:"))
         // User payload is valid JSON containing escaped strings
         let data = Data(pair.user.utf8)
         let decoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

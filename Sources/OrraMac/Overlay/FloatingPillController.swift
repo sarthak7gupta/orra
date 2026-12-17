@@ -3,7 +3,7 @@ import SwiftUI
 
 public enum PillDisplayState: Equatable {
     case hidden
-    case listening(handsFree: Bool)
+    case listening(handsFree: Bool, stopKeyLabel: String = "Fn")
     case transcribing
     case polishing
     case notice(String)
@@ -51,6 +51,8 @@ public final class FloatingPillController {
         switch state {
         case .error, .notice:
             targetWidth = 320
+        case .listening(handsFree: true, _):
+            targetWidth = 260
         default:
             targetWidth = 220
         }
@@ -153,7 +155,7 @@ private struct FloatingPillView: View {
     @ViewBuilder
     private var statusLeading: some View {
         switch model.state {
-        case .listening(let handsFree):
+        case .listening(let handsFree, _):
             Circle()
                 .fill(handsFree ? Color.orange : Color.pink)
                 .frame(width: 8, height: 8)
@@ -177,7 +179,7 @@ private struct FloatingPillView: View {
     @ViewBuilder
     private var statusBody: some View {
         switch model.state {
-        case .listening(let handsFree):
+        case .listening(let handsFree, let stopKeyLabel):
             HStack(spacing: 3) {
                 ForEach(Array(model.barHeights.enumerated()), id: \.offset) { _, h in
                     RoundedRectangle(cornerRadius: 2)
@@ -187,9 +189,10 @@ private struct FloatingPillView: View {
                 }
             }
             .frame(height: 24)
-            Text(handsFree ? "Hands-Free" : "Listening")
+            Text(handsFree ? "Press \(stopKeyLabel) to stop" : "Listening")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white.opacity(0.9))
+                .lineLimit(1)
 
         case .transcribing:
             Text("Transcribing…")
@@ -212,7 +215,7 @@ private struct FloatingPillView: View {
 
     private var borderColor: Color {
         switch model.state {
-        case .listening(let handsFree):
+        case .listening(let handsFree, _):
             return (handsFree ? Color.orange : Color.pink).opacity(0.55)
         case .notice:
             return Color.mint.opacity(0.55)

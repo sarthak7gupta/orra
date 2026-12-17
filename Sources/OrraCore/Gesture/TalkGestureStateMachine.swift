@@ -126,6 +126,22 @@ public struct TalkGestureStateMachine: Sendable {
         state = .handsFree
     }
 
+    /// Called when the hands-free chord (e.g. Ctrl + Fn) is pressed.
+    /// Starts hands-free directly from `.idle`, or locks an in-progress hold/tap into `.handsFree`.
+    public mutating func handleHandsFreeChordDown() -> TalkGestureAction {
+        chordCancelledDuringHold = false
+        switch state {
+        case .idle:
+            state = .handsFree
+            return .startRecording(handsFree: true)
+        case .holding, .awaitingSecondTap:
+            state = .handsFree
+            return .lockHandsFree
+        case .handsFree:
+            return .none
+        }
+    }
+
     /// Called when Escape is pressed to abort recording.
     public mutating func handleEscape() -> TalkGestureAction {
         chordCancelledDuringHold = false

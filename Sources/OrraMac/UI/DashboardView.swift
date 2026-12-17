@@ -75,7 +75,7 @@ private struct HomeTab: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Orra")
                             .font(.largeTitle.bold())
-                        Text("Hold \(controller.settings.triggerKey.displayName) to talk · Double-tap for hands-free · Esc to cancel")
+                        Text("Hold \(controller.settings.triggerKey.displayName) to talk · Ctrl + \(controller.settings.triggerKey.shortName) or double-tap for hands-free · Esc to cancel")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
