@@ -37,11 +37,10 @@ public final class GlobalHotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private(set) var isActiveTap = false
-    private var stateMachine = TalkGestureStateMachine(tapThreshold: 0.32, doubleTapWindow: 0.45)
+    private var stateMachine = TalkGestureStateMachine(tapThreshold: 0.25)
     private var triggerKey: TalkTriggerKey = .fnGlobe
     private var isTriggerDown = false
     private var isControlDown = false
-    private var doubleTapTimer: DispatchWorkItem?
 
     public var onAction: ((TalkGestureAction) -> Void)?
     /// Optional hook for Tab-autocomplete keystroke handling (only called when `isActiveTap == true` and not dictating).
@@ -70,14 +69,10 @@ public final class GlobalHotkeyMonitor {
     }
 
     public func enterManualHandsFree() {
-        doubleTapTimer?.cancel()
-        doubleTapTimer = nil
         stateMachine.enterManualHandsFree()
     }
 
     public func resetState() {
-        doubleTapTimer?.cancel()
-        doubleTapTimer = nil
         isTriggerDown = false
         isControlDown = false
         let action = stateMachine.reset()
@@ -89,8 +84,6 @@ public final class GlobalHotkeyMonitor {
     /// Silently resets gesture state without emitting `.cancelRecording` (used when AppController
     /// rejects a start or already cancelled).
     public func syncIdle() {
-        doubleTapTimer?.cancel()
-        doubleTapTimer = nil
         isTriggerDown = false
         isControlDown = false
         _ = stateMachine.reset()
@@ -183,9 +176,6 @@ public final class GlobalHotkeyMonitor {
     }
 
     public func stop() {
-        doubleTapTimer?.cancel()
-        doubleTapTimer = nil
-
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             runLoopSource = nil
@@ -212,7 +202,7 @@ public final class GlobalHotkeyMonitor {
         }
 
         // Use hardware HID event timestamp (nanoseconds since boot) when available so main-thread
-        // audio startup latency never inflates tap duration or breaks double-tap Fn hands-free.
+        // audio startup latency never inflates tap duration.
         let rawNanos = event.timestamp
         let eventTime: TimeInterval = rawNanos > 0
             ? Double(rawNanos) / 1_000_000_000.0
@@ -233,8 +223,6 @@ public final class GlobalHotkeyMonitor {
                 let wasControlDown = isControlDown
                 isControlDown = controlPressed
                 if controlPressed && !wasControlDown && isTriggerDown && stateMachine.state != .handsFree {
-                    doubleTapTimer?.cancel()
-                    doubleTapTimer = nil
                     let action = stateMachine.handleHandsFreeChordDown()
                     if action != .none {
                         emitActionAsync(action)
@@ -250,9 +238,6 @@ public final class GlobalHotkeyMonitor {
             isTriggerDown = isPressed
             isControlDown = event.flags.contains(.maskControl)
 
-            doubleTapTimer?.cancel()
-            doubleTapTimer = nil
-
             let action: TalkGestureAction
             if isPressed {
                 if event.flags.contains(.maskControl) && stateMachine.state != .handsFree {
@@ -262,9 +247,6 @@ public final class GlobalHotkeyMonitor {
                 }
             } else {
                 action = stateMachine.handleTalkKeyUp(at: eventTime)
-                if case .awaitingSecondTap(let releasedAt) = stateMachine.state {
-                    scheduleDoubleTapTimeout(releasedAt: releasedAt)
-                }
             }
 
             if action != .none {
@@ -280,7 +262,6 @@ public final class GlobalHotkeyMonitor {
             let chars = Self.unicodeString(from: event)
             if keyCode == Int64(kVK_Escape) {
                 let wasActive = stateMachine.state != .idle
-                doubleTapTimer?.cancel()
                 let action = stateMachine.handleEscape()
                 if action != .none {
                     emitActionAsync(action)
@@ -297,7 +278,6 @@ public final class GlobalHotkeyMonitor {
             } else if isTriggerDown || stateMachine.state != .idle {
                 let action = stateMachine.handleOtherKeyDown()
                 if action != .none {
-                    doubleTapTimer?.cancel()
                     emitActionAsync(action)
                 }
             } else if isActiveTap, let onTypingEvent {
@@ -314,19 +294,6 @@ public final class GlobalHotkeyMonitor {
         DispatchQueue.main.async { [weak self] in
             self?.onAction?(action)
         }
-    }
-
-    private func scheduleDoubleTapTimeout(releasedAt: TimeInterval) {
-        let delay = stateMachine.doubleTapWindow + 0.02
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            let action = self.stateMachine.handleDoubleTapTimeout(at: releasedAt + delay)
-            if action != .none {
-                self.onAction?(action)
-            }
-        }
-        doubleTapTimer = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private static func unicodeString(from event: CGEvent) -> String {

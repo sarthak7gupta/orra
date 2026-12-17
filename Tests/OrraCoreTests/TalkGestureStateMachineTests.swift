@@ -21,41 +21,15 @@ struct TalkGestureStateMachineTests {
         #expect(sm.state == .idle)
     }
 
-    @Test("Double-tap locks hands-free at exact window boundary and single tap stops")
-    func doubleTapHandsFree() {
-        var sm = TalkGestureStateMachine(tapThreshold: 0.25, doubleTapWindow: 0.35)
+    @Test("Short tap below threshold cancels immediately without entering double-tap")
+    func shortTapCancelsImmediately() {
+        var sm = TalkGestureStateMachine(tapThreshold: 0.25)
         #expect(sm.handleTalkKeyDown(at: 1.00) == .startRecording(handsFree: false))
-        #expect(sm.handleTalkKeyUp(at: 1.10) == .none)
-        // Timeout before window elapses does nothing
-        #expect(sm.handleDoubleTapTimeout(at: 1.30) == .none)
-        #expect(sm.handleTalkKeyDown(at: 1.45) == .lockHandsFree)
-        #expect(sm.state == .handsFree)
-        #expect(sm.handleTalkKeyUp(at: 1.55) == .none)
-        // Typing while in hands-free does NOT cancel recording
-        #expect(sm.handleOtherKeyDown() == .none)
-        #expect(sm.state == .handsFree)
-        // Next tap stops and transcribes
-        #expect(sm.handleTalkKeyDown(at: 4.00) == .stopAndTranscribe)
+        #expect(sm.handleTalkKeyUp(at: 1.08) == .cancelRecording)
         #expect(sm.state == .idle)
-    }
-
-    @Test("Single short tap cancels when double-tap window expires")
-    func singleTapTimeoutCancels() {
-        var sm = TalkGestureStateMachine(tapThreshold: 0.25, doubleTapWindow: 0.35)
-        #expect(sm.handleTalkKeyDown(at: 1.00) == .startRecording(handsFree: false))
-        #expect(sm.handleTalkKeyUp(at: 1.08) == .none)
-        #expect(sm.handleDoubleTapTimeout(at: 1.43) == .cancelRecording)
-        #expect(sm.state == .idle)
-    }
-
-    @Test("Second tap after expired window emits restartRecording without orphaning")
-    func expiredSecondTapRestarts() {
-        var sm = TalkGestureStateMachine(tapThreshold: 0.25, doubleTapWindow: 0.35)
-        #expect(sm.handleTalkKeyDown(at: 1.00) == .startRecording(handsFree: false))
-        #expect(sm.handleTalkKeyUp(at: 1.10) == .none)
-        #expect(sm.handleTalkKeyDown(at: 1.50) == .restartRecording)
-        #expect(sm.state == .holding(startedAt: 1.50))
-        #expect(sm.handleTalkKeyUp(at: 2.00) == .stopAndTranscribe)
+        // A second tap starts a fresh hold cleanly instead of locking hands-free
+        #expect(sm.handleTalkKeyDown(at: 1.20) == .startRecording(handsFree: false))
+        #expect(sm.handleTalkKeyUp(at: 1.60) == .stopAndTranscribe)
         #expect(sm.state == .idle)
     }
 
@@ -71,26 +45,12 @@ struct TalkGestureStateMachineTests {
         #expect(sm.state == .idle)
     }
 
-    @Test("Other key during awaitingSecondTap cancels pending tap")
-    func otherKeyDuringAwaitingSecondTap() {
-        var sm = TalkGestureStateMachine()
-        _ = sm.handleTalkKeyDown(at: 1.0)
-        _ = sm.handleTalkKeyUp(at: 1.05)
-        #expect(sm.handleOtherKeyDown() == .cancelRecording)
-        #expect(sm.state == .idle)
-    }
-
-    @Test("Escape cancels in holding, awaitingSecondTap, handsFree, and manual hands-free")
+    @Test("Escape cancels in holding, handsFree, and manual hands-free")
     func escapeAllStates() {
         var sm = TalkGestureStateMachine()
         #expect(sm.handleEscape() == .none)
 
         _ = sm.handleTalkKeyDown(at: 1.0)
-        #expect(sm.handleEscape() == .cancelRecording)
-        #expect(sm.state == .idle)
-
-        _ = sm.handleTalkKeyDown(at: 2.0)
-        _ = sm.handleTalkKeyUp(at: 2.05)
         #expect(sm.handleEscape() == .cancelRecording)
         #expect(sm.state == .idle)
 

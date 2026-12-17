@@ -175,6 +175,25 @@ public enum AutocompleteEngine {
         return (String(prefix[..<idx]), String(prefix[idx...]))
     }
 
+    /// Splits a ghost suggestion into the next single word chunk (including any single leading space)
+    /// and the remaining suggestion, for word-by-word Tab acceptance.
+    /// Example: `"estion: make it faster"` -> `("estion:", " make it faster")`
+    /// Example: `" make it faster"` -> `(" make", " it faster")`
+    /// Example: `" faster"` -> `(" faster", "")`
+    public static func splitNextWordChunk(_ suggestion: String) -> (accepted: String, remaining: String) {
+        guard !suggestion.isEmpty else { return ("", "") }
+        var idx = suggestion.startIndex
+        // Consume leading whitespace (e.g. the space before the next word).
+        while idx < suggestion.endIndex && suggestion[idx].isWhitespace {
+            idx = suggestion.index(after: idx)
+        }
+        // Consume the next contiguous non-whitespace word (including attached punctuation).
+        while idx < suggestion.endIndex && !suggestion[idx].isWhitespace {
+            idx = suggestion.index(after: idx)
+        }
+        return (String(suggestion[..<idx]), String(suggestion[idx...]))
+    }
+
     public static func isAppAllowed(
         bundleID: String?,
         autocompleteSettings: AutocompleteSettings,

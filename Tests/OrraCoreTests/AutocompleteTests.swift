@@ -63,6 +63,25 @@ struct AutocompleteTests {
         #expect(AutocompleteEngine.splitTrailingPartialWord("Hello world.") == nil)
     }
 
+    @Test("splitNextWordChunk accepts one word at a time preserving leading spaces")
+    func wordByWordTabSplitting() {
+        let first = AutocompleteEngine.splitNextWordChunk("estion: make it faster")
+        #expect(first.accepted == "estion:")
+        #expect(first.remaining == " make it faster")
+
+        let second = AutocompleteEngine.splitNextWordChunk(first.remaining)
+        #expect(second.accepted == " make")
+        #expect(second.remaining == " it faster")
+
+        let third = AutocompleteEngine.splitNextWordChunk(second.remaining)
+        #expect(third.accepted == " it")
+        #expect(third.remaining == " faster")
+
+        let fourth = AutocompleteEngine.splitNextWordChunk(third.remaining)
+        #expect(fourth.accepted == " faster")
+        #expect(fourth.remaining == "")
+    }
+
     @Test("buildPrompt JSON-isolates untrusted prefix/suffix/target_app and bounds lengths")
     func promptIsolationAndBounds() throws {
         let longPrefix = String(repeating: "a", count: 700)

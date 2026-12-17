@@ -49,7 +49,7 @@ public final class AutocompleteCoordinator {
         let targetBundleID: String?
         let elementBox: AXElementBox
         var caretLocation: Int
-        let caretRectAX: CGRect?
+        var caretRectAX: CGRect?
         let fieldRectAX: CGRect?
     }
 
@@ -87,18 +87,52 @@ public final class AutocompleteCoordinator {
         // If a suggestion is currently visible, handle Accept, Escape, or Cotabby-style live prefix consumption.
         if var suggestion = activeSuggestion {
             if event.matchesAcceptKey(settings.autocomplete.acceptKey) {
-                typedBuffer.append(suggestion.text)
+                let (chunk, remaining) = AutocompleteEngine.splitNextWordChunk(suggestion.text)
+                guard !chunk.isEmpty else {
+                    dismiss(clearBuffer: false)
+                    return true
+                }
+                let expectedCaret = suggestion.caretLocation
+                typedBuffer.append(chunk)
                 if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
-                dismiss(clearBuffer: false)
+
                 let preserve = settings.preserveClipboard
+                let targetPID = suggestion.targetPID
+                let targetBundleID = suggestion.targetBundleID
+                let elementBox = suggestion.elementBox
                 DispatchQueue.main.async {
                     _ = AccessibilityBridge.insertAutocomplete(
-                        suggestion.text,
-                        expectedTargetPID: suggestion.targetPID,
-                        expectedBundleID: suggestion.targetBundleID,
-                        expectedElement: suggestion.elementBox,
-                        expectedCaretLocation: suggestion.caretLocation,
+                        chunk,
+                        expectedTargetPID: targetPID,
+                        expectedBundleID: targetBundleID,
+                        expectedElement: elementBox,
+                        expectedCaretLocation: expectedCaret,
                         preserveClipboard: preserve
+                    )
+                }
+
+                if remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    dismiss(clearBuffer: false)
+                    scheduleDebouncedCompletion(settings: settings)
+                } else {
+                    suggestion.text = remaining
+                    if suggestion.caretLocation >= 0 {
+                        suggestion.caretLocation += chunk.utf16.count
+                    }
+                    if var rect = suggestion.caretRectAX {
+                        let fontSize: CGFloat = (rect.height >= 12 && rect.height <= 32)
+                            ? min(18, max(13, round(rect.height * 0.74 * 2) / 2))
+                            : 14.5
+                        let advance = (chunk as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)]).width
+                        rect.origin.x += advance
+                        suggestion.caretRectAX = rect
+                    }
+                    activeSuggestion = suggestion
+                    overlay.show(
+                        suggestion: suggestion.text,
+                        acceptKey: settings.autocomplete.acceptKey,
+                        caretRectAX: suggestion.caretRectAX,
+                        fieldRectAX: suggestion.fieldRectAX
                     )
                 }
                 return true

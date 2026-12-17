@@ -17,7 +17,7 @@ public enum TalkGestureAction: Equatable, Sendable {
     case cancelRecording
 }
 
-/// Pure, deterministic state machine for push-to-talk and double-tap hands-free dictation.
+/// Pure, deterministic state machine for push-to-talk (hold) and Ctrl+Fn hands-free dictation.
 /// Ignores key chords (e.g. Fn+Delete) and recovers cleanly on Escape or sleep/lock.
 public struct TalkGestureStateMachine: Sendable {
     public private(set) var state: TalkGestureState = .idle
@@ -75,13 +75,11 @@ public struct TalkGestureStateMachine: Sendable {
         switch state {
         case .holding(let startedAt):
             let heldDuration = timestamp - startedAt
+            state = .idle
             if heldDuration < tapThreshold {
-                // Short tap: stay in awaitingSecondTap briefly; if no second tap arrives,
-                // caller cancels the short recording on timeout.
-                state = .awaitingSecondTap(releasedAt: timestamp)
-                return .none
+                // Accidental short tap without Ctrl chord: cancel immediately (no double-tap mode).
+                return .cancelRecording
             } else {
-                state = .idle
                 return .stopAndTranscribe
             }
 
