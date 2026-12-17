@@ -273,6 +273,7 @@ private struct StylesTab: View {
     @Bindable var controller: AppController
     @State private var newRuleApp = ""
     @State private var newRuleStyle: DictationStyle = .chat
+    @State private var newExcludedBundle = ""
 
     var body: some View {
         Form {
@@ -304,7 +305,7 @@ private struct StylesTab: View {
 
                 Toggle("Opt-in Screen Context (auto-spell names & terms on screen)", isOn: $controller.settings.includeScreenContext)
                     .onChange(of: controller.settings.includeScreenContext) { _, _ in controller.persistSettings() }
-                Text("Reads active window title & nearby text (never password fields or password managers like 1Password/Keychain).")
+                Text("Reads active window title & nearby text and sends it to your configured AI cleanup provider (\(controller.settings.llmProvider.displayName)). Never reads password fields or excluded apps (1Password, Keychain, Bitwarden).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -320,7 +321,13 @@ private struct StylesTab: View {
                     Button("Add Rule") {
                         let app = newRuleApp.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !app.isEmpty else { return }
-                        controller.settings.appStyleRules.append(AppStyleRule(appIdentifier: app, style: newRuleStyle))
+                        if let idx = controller.settings.appStyleRules.firstIndex(where: {
+                            $0.appIdentifier.caseInsensitiveCompare(app) == .orderedSame
+                        }) {
+                            controller.settings.appStyleRules[idx].style = newRuleStyle
+                        } else {
+                            controller.settings.appStyleRules.append(AppStyleRule(appIdentifier: app, style: newRuleStyle))
+                        }
                         controller.persistSettings()
                         newRuleApp = ""
                     }
@@ -334,6 +341,36 @@ private struct StylesTab: View {
                         Spacer()
                         Button(role: .destructive) {
                             controller.settings.appStyleRules.removeAll { $0.id == rule.id }
+                            controller.persistSettings()
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            Section("Privacy Exclusions (Never Read Screen Context)") {
+                HStack {
+                    TextField("Bundle ID (e.g. com.company.vault)", text: $newExcludedBundle)
+                    Button("Exclude") {
+                        let bundle = newExcludedBundle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !bundle.isEmpty else { return }
+                        if !controller.settings.excludedBundleIDs.contains(where: {
+                            $0.caseInsensitiveCompare(bundle) == .orderedSame
+                        }) {
+                            controller.settings.excludedBundleIDs.append(bundle)
+                            controller.persistSettings()
+                        }
+                        newExcludedBundle = ""
+                    }
+                }
+                ForEach(controller.settings.excludedBundleIDs, id: \.self) { bundle in
+                    HStack {
+                        Text(bundle).font(.callout.monospaced())
+                        Spacer()
+                        Button(role: .destructive) {
+                            controller.settings.excludedBundleIDs.removeAll { $0 == bundle }
                             controller.persistSettings()
                         } label: {
                             Image(systemName: "trash")

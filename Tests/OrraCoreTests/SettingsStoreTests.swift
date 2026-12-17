@@ -20,6 +20,8 @@ struct SettingsStoreTests {
           "sttProvider": "future_engine_v9",
           "llmProvider": "unknown_llm",
           "style": "email",
+          "appStyleRules": [{"id": "00000000-0000-0000-0000-000000000002", "appIdentifier": "Slack", "style": "future_style_v9"}],
+          "excludedBundleIDs": ["com.bank.app"],
           "dictionary": [{"id": "00000000-0000-0000-0000-000000000001", "spoken": "aura", "replacement": "Orra"}]
         }
         """
@@ -27,6 +29,9 @@ struct SettingsStoreTests {
         #expect(decoded.sttProvider == .groq)
         #expect(decoded.llmProvider == .groq)
         #expect(decoded.style == .email)
+        #expect(decoded.appStyleRules.count == 1)
+        #expect(decoded.appStyleRules[0].style == .clean)
+        #expect(decoded.excludedBundleIDs == ["com.bank.app"])
         #expect(decoded.dictionary.count == 1)
         #expect(decoded.dictionary[0].replacement == "Orra")
     }

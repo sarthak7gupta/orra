@@ -125,4 +125,96 @@ struct AppContextResolverTests {
         #expect(sentCtx?.contains("Krzysztof") == true)
         #expect(sentCtx?.count == 1_500)
     }
+
+    @Test("DictationProcessor strips screenContext & selectedText for excluded apps and respects custom .raw rules")
+    func excludedAppDefenseInDepthAndCustomRaw() async throws {
+        struct MockSTT: STTProvider {
+            let text: String
+            func transcribe(audio: AudioCaptureResult, language: String?, hintPrompt: String?) async throws -> String { text }
+        }
+        final class CapturingLLM: LLMProvider, @unchecked Sendable {
+            var lastPrompt: PromptPair?
+            func complete(prompt: PromptPair) async throws -> String {
+                lastPrompt = prompt
+                return "Clean output"
+            }
+        }
+
+        let processor = DictationProcessor()
+        let audio = AudioCaptureResult(samples: [0, 1], durationSeconds: 1.0)
+
+        // 1. Excluded app (1Password) NEVER forwards screenContext even when includeScreenContext == true
+        let llm = CapturingLLM()
+        let settings = OrraSettings(style: .clean, includeScreenContext: true, excludedBundleIDs: ["com.bank.app"])
+        let excludedCtx = DictationContext(
+            appName: "1Password",
+            bundleID: "com.1password.1password",
+            selectedText: "SUPER_SECRET_PASSWORD",
+            screenContext: "Vault: Master Password"
+        )
+        _ = try await processor.process(
+            audio: audio,
+            settings: settings,
+            stt: MockSTT(text: "hello world"),
+            resolveLLM: { llm },
+            context: excludedCtx
+        )
+        let sentJSON = try JSONSerialization.jsonObject(with: Data(llm.lastPrompt!.user.utf8)) as? [String: Any]
+        #expect(sentJSON?["screen_context"] == nil)
+
+        // 2. Custom `.raw` rule skips LLM completely
+        let rawRuleSettings = OrraSettings(
+            style: .clean,
+            appAwareStylesEnabled: true,
+            appStyleRules: [AppStyleRule(appIdentifier: "Terminal", style: .raw)]
+        )
+        let rawRes = try await processor.process(
+            audio: audio,
+            settings: rawRuleSettings,
+            stt: MockSTT(text: "Hey Orra git status"),
+            resolveLLM: { throw OrraError.missingAPIKey("ShouldNotBeCalled") },
+            context: DictationContext(appName: "Terminal", bundleID: "com.apple.Terminal")
+        )
+        #expect(rawRes.finalText == "Hey Orra git status")
+        #expect(rawRes.wasCommandMode == false)
+    }
+
+    @Test("AudioRecorder.selectInputDevice avoids Bluetooth HFP and falls back cleanly on desktop Macs")
+    func airPodsHFPSelection() {
+        let airpods = AudioInputDevice(id: "bt-airpods", name: "AirPods Pro", deviceID: 10, isBuiltIn: false, isBluetooth: true)
+        let builtIn = AudioInputDevice(id: "mac-mic", name: "MacBook Pro Microphone", deviceID: 20, isBuiltIn: true, isBluetooth: false)
+        let usbMic = AudioInputDevice(id: "usb-shure", name: "Shure MV7", deviceID: 30, isBuiltIn: false, isBluetooth: false)
+
+        // Default is AirPods + avoidBluetoothHFP=true -> selects Built-in mic
+        #expect(AudioRecorder.selectInputDevice(
+            devices: [airpods, builtIn],
+            defaultID: 10,
+            preferredUID: "",
+            avoidBluetoothHFP: true
+        ) == 20)
+
+        // Desktop Mac (no built-in mic) + default is AirPods -> falls back to wired USB mic
+        #expect(AudioRecorder.selectInputDevice(
+            devices: [airpods, usbMic],
+            defaultID: 10,
+            preferredUID: "",
+            avoidBluetoothHFP: true
+        ) == 30)
+
+        // Explicit preferredUID wins even when avoidBluetoothHFP=true
+        #expect(AudioRecorder.selectInputDevice(
+            devices: [airpods, builtIn],
+            defaultID: 20,
+            preferredUID: "bt-airpods",
+            avoidBluetoothHFP: true
+        ) == 10)
+
+        // avoidBluetoothHFP=false keeps system default (nil override)
+        #expect(AudioRecorder.selectInputDevice(
+            devices: [airpods, builtIn],
+            defaultID: 10,
+            preferredUID: "",
+            avoidBluetoothHFP: false
+        ) == nil)
+    }
 }

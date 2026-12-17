@@ -106,7 +106,16 @@ public final class AppController {
                 self?.startHotkeyMonitorIfPossible()
             }
         }
-        observers = [sleepObs, resignObs, lockObs, activeObs]
+        let terminateObs = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.ducker.restore()
+            }
+        }
+        observers = [sleepObs, resignObs, lockObs, activeObs, terminateObs]
     }
 
     // MARK: - Permissions & Hardware
@@ -304,6 +313,7 @@ public final class AppController {
             }
         case .restartRecording:
             recorder.cancel()
+            ducker.restore()
             isRecording = false
             if !startRecording(handsFree: false) {
                 hotkeyMonitor.syncIdle()
@@ -423,7 +433,7 @@ public final class AppController {
             && !currentSettings.wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && currentSettings.llmProvider != .none
             && effectiveStyle != .raw
-        let selectedText = canUseCommandMode ? AccessibilityBridge.readSelectedText() : nil
+        let selectedText = canUseCommandMode ? AccessibilityBridge.readSelectedText(expectedPID: target.pid) : nil
 
         let screenContext: String? = (currentSettings.includeScreenContext && !isExcludedApp && effectiveStyle != .raw)
             ? AccessibilityBridge.readScreenContext(targetPID: target.pid)
@@ -503,7 +513,8 @@ public final class AppController {
                     result.finalText,
                     pressEnter: result.shouldPressEnter,
                     preserveClipboard: currentSettings.preserveClipboard,
-                    expectedTargetPID: target.pid
+                    expectedTargetPID: target.pid,
+                    expectedBundleID: target.bundleID
                 )
 
                 switch outcome {

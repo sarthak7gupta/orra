@@ -406,7 +406,8 @@ public struct LocalWhisperSTTProvider: STTProvider {
 
                     process.waitUntilExit()
                     watchdog.cancel()
-                    group.wait()
+                    // Bounded wait so descendants retaining pipe handles can never hang indefinitely.
+                    _ = group.wait(timeout: .now() + 2.0)
 
                     if box.wasCancelled {
                         continuation.resume(throwing: CancellationError())

@@ -11,6 +11,18 @@ public struct AppStyleRule: Codable, Sendable, Identifiable, Equatable {
         self.appIdentifier = appIdentifier
         self.style = style
     }
+
+    private enum CodingKeys: String, CodingKey { case id, appIdentifier, style }
+
+    /// Forward-compatible decoder: unknown future style values fall back to `.clean`
+    /// instead of failing the entire `OrraSettings` decode.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.appIdentifier = try c.decodeIfPresent(String.self, forKey: .appIdentifier) ?? ""
+        let rawStyle = try c.decodeIfPresent(String.self, forKey: .style)
+        self.style = rawStyle.flatMap(DictationStyle.init(rawValue:)) ?? .clean
+    }
 }
 
 public struct DictationContext: Sendable, Equatable {

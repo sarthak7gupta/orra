@@ -553,6 +553,14 @@ public struct DictationProcessor: Sendable {
             )
         }
 
+        // Defense-in-depth: never forward selectedText or screenContext for excluded apps.
+        let isExcludedApp = AppContextResolver.isExcluded(
+            bundleID: context.bundleID,
+            userExcluded: settings.excludedBundleIDs
+        )
+        let safeSelectedText = isExcludedApp ? nil : context.selectedText
+        let safeScreenContext = (settings.includeScreenContext && !isExcludedApp) ? context.screenContext : nil
+
         // Check Command Mode ("Hey Orra, ...")
         if let commandMatch = TextPipeline.detectCommandMode(
             transcript: rawTranscript,
@@ -564,7 +572,7 @@ public struct DictationProcessor: Sendable {
             onStage?(.polishing)
             let prompt = TextPipeline.buildCommandModePrompt(
                 instruction: commandMatch.instruction,
-                selectedText: context.selectedText,
+                selectedText: safeSelectedText,
                 activeAppName: context.appName
             )
             let rewritten = try await llm.complete(prompt: prompt)
@@ -590,7 +598,7 @@ public struct DictationProcessor: Sendable {
                 customStylePrompt: settings.customStylePrompt,
                 dictionary: settings.dictionary,
                 activeAppName: context.appName,
-                screenContext: settings.includeScreenContext ? context.screenContext : nil
+                screenContext: safeScreenContext
             )
             processed = try await llm.complete(prompt: prompt)
         }

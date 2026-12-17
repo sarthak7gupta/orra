@@ -85,7 +85,7 @@ public final class AudioRecorder: @unchecked Sendable {
         }
 
         return deviceIDs.compactMap { deviceID -> AudioInputDevice? in
-            guard hasInputChannels(deviceID) else { return nil }
+            guard isDeviceAlive(deviceID), hasInputChannels(deviceID) else { return nil }
             guard let uid = stringProperty(deviceID, selector: kAudioDevicePropertyDeviceUID),
                   let name = stringProperty(deviceID, selector: kAudioObjectPropertyName) else {
                 return nil
@@ -102,6 +102,31 @@ public final class AudioRecorder: @unchecked Sendable {
                 isBluetooth: isBluetooth
             )
         }
+    }
+
+    /// Pure, unit-testable input device selection policy.
+    /// Avoids forcing AirPods / Bluetooth headsets into muffled 16 kHz HFP call mode when `avoidBluetoothHFP` is enabled.
+    public static func selectInputDevice(
+        devices: [AudioInputDevice],
+        defaultID: AudioDeviceID?,
+        preferredUID: String,
+        avoidBluetoothHFP: Bool
+    ) -> AudioDeviceID? {
+        if !preferredUID.isEmpty,
+           let matched = devices.first(where: { $0.id == preferredUID }) {
+            return matched.deviceID
+        }
+        guard avoidBluetoothHFP,
+              let defaultID,
+              let defaultDev = devices.first(where: { $0.deviceID == defaultID }),
+              defaultDev.isBluetooth else {
+            return nil
+        }
+        // Prefer Built-in Mac mic; on desktop Macs (Mac mini/Studio) fall back to any non-Bluetooth wired/USB mic.
+        if let builtIn = devices.first(where: { $0.isBuiltIn }) {
+            return builtIn.deviceID
+        }
+        return devices.first(where: { !$0.isBluetooth })?.deviceID
     }
 
     public static func defaultInputDeviceID() -> AudioDeviceID? {
@@ -143,17 +168,12 @@ public final class AudioRecorder: @unchecked Sendable {
         let inputNode = engine.inputNode
 
         let devices = Self.listInputDevices()
-        var targetDeviceID: AudioDeviceID?
-        if !preferredDeviceUID.isEmpty {
-            targetDeviceID = devices.first(where: { $0.id == preferredDeviceUID })?.deviceID
-        } else if avoidBluetoothHFP,
-                  let defaultID = Self.defaultInputDeviceID(),
-                  let defaultDev = devices.first(where: { $0.deviceID == defaultID }),
-                  defaultDev.isBluetooth,
-                  let builtIn = devices.first(where: { $0.isBuiltIn }) {
-            // Avoid forcing AirPods / Bluetooth headsets into muffled 16 kHz HFP call mode.
-            targetDeviceID = builtIn.deviceID
-        }
+        let targetDeviceID = Self.selectInputDevice(
+            devices: devices,
+            defaultID: Self.defaultInputDeviceID(),
+            preferredUID: preferredDeviceUID,
+            avoidBluetoothHFP: avoidBluetoothHFP
+        )
 
         if let dev = targetDeviceID, let audioUnit = inputNode.audioUnit {
             var devID = dev
@@ -346,6 +366,20 @@ public final class AudioRecorder: @unchecked Sendable {
         }
         let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
         return buffers.contains { $0.mNumberChannels > 0 }
+    }
+
+    private static func isDeviceAlive(_ deviceID: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsAlive,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var alive: UInt32 = 1
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &alive) == noErr else {
+            return true
+        }
+        return alive != 0
     }
 
     private static func transportType(_ deviceID: AudioDeviceID) -> UInt32 {

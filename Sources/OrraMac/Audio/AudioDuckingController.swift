@@ -3,17 +3,28 @@ import CoreAudio
 import Foundation
 
 /// Softly ducks system output volume while recording and restores the exact previous volume on stop/cancel.
-/// Uses standard CoreAudio public properties (zero private APIs, zero Automation permission prompts).
+/// - Skips restoration if the user manually adjusted volume while dictating.
+/// - Persists ducking recovery state to UserDefaults so even a crash restores volume on next launch.
+/// - Uses standard CoreAudio public properties (zero private APIs, zero Automation permission prompts).
 @MainActor
 public final class AudioDuckingController {
-    private var savedDeviceID: AudioDeviceID?
-    private var savedVolume: Float32?
-    private var isDucked = false
+    private static let recoveryKey = "orra.duckingRecovery"
+    private static let volumeMatchEpsilon: Float32 = 0.04
 
-    public init() {}
+    private struct RecoveryRecord: Codable {
+        let deviceID: UInt32
+        let savedVolume: Float32
+        let appliedVolume: Float32
+    }
+
+    private var activeRecord: RecoveryRecord?
+
+    public init() {
+        recoverAfterCrashIfNeeded()
+    }
 
     public func duck(factor: Float32 = 0.25) {
-        guard !isDucked else { return }
+        guard activeRecord == nil else { return }
         guard let deviceID = defaultOutputDeviceID(),
               let currentVolume = readVolume(deviceID: deviceID),
               currentVolume > 0.05 else {
@@ -22,23 +33,48 @@ public final class AudioDuckingController {
 
         let targetVolume = max(0.02, currentVolume * factor)
         if writeVolume(targetVolume, deviceID: deviceID) {
-            savedDeviceID = deviceID
-            savedVolume = currentVolume
-            isDucked = true
+            let record = RecoveryRecord(
+                deviceID: deviceID,
+                savedVolume: currentVolume,
+                appliedVolume: targetVolume
+            )
+            activeRecord = record
+            persistRecovery(record)
         }
     }
 
     public func restore() {
-        guard isDucked, let deviceID = savedDeviceID, let original = savedVolume else {
-            isDucked = false
-            savedDeviceID = nil
-            savedVolume = nil
+        guard let record = activeRecord else { return }
+        activeRecord = nil
+        clearRecovery()
+
+        // Only restore if the device still reflects Orra's ducked volume (never overwrite manual user changes).
+        if let current = readVolume(deviceID: record.deviceID),
+           abs(current - record.appliedVolume) <= Self.volumeMatchEpsilon {
+            _ = writeVolume(record.savedVolume, deviceID: record.deviceID)
+        }
+    }
+
+    private func recoverAfterCrashIfNeeded() {
+        guard let data = UserDefaults.standard.data(forKey: Self.recoveryKey),
+              let record = try? JSONDecoder().decode(RecoveryRecord.self, from: data) else {
             return
         }
-        _ = writeVolume(original, deviceID: deviceID)
-        isDucked = false
-        savedDeviceID = nil
-        savedVolume = nil
+        clearRecovery()
+        if let current = readVolume(deviceID: record.deviceID),
+           abs(current - record.appliedVolume) <= Self.volumeMatchEpsilon {
+            _ = writeVolume(record.savedVolume, deviceID: record.deviceID)
+        }
+    }
+
+    private func persistRecovery(_ record: RecoveryRecord) {
+        if let data = try? JSONEncoder().encode(record) {
+            UserDefaults.standard.set(data, forKey: Self.recoveryKey)
+        }
+    }
+
+    private func clearRecovery() {
+        UserDefaults.standard.removeObject(forKey: Self.recoveryKey)
     }
 
     private func defaultOutputDeviceID() -> AudioDeviceID? {
