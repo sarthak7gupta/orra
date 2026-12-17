@@ -573,10 +573,11 @@ public struct DictationProcessor: Sendable {
         let safeSelectedText = isExcludedApp ? nil : context.selectedText
         let safeScreenContext = (settings.includeScreenContext && !isExcludedApp) ? context.screenContext : nil
 
-        // Check Command Mode ("Hey Orra, ...")
+        // Check Command Mode ("Hey Orra, ..." or direct edit command when text is selected)
         if let commandMatch = TextPipeline.detectCommandMode(
             transcript: rawTranscript,
-            wakePhrase: settings.wakePhrase
+            wakePhrase: settings.wakePhrase,
+            hasSelectedText: !(safeSelectedText?.isEmpty ?? true)
         ) {
             guard let llm = try resolveLLM() else {
                 throw OrraError.commandModeRequiresLLM

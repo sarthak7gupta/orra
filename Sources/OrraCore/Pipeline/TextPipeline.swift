@@ -23,41 +23,61 @@ public struct CommandModeMatch: Sendable, Equatable {
 /// Pure, deterministic text processing, voice command parsing, single-pass dictionary/snippet expansion,
 /// and prompt-injection-resistant LLM prompt construction.
 public enum TextPipeline {
-    /// Detects Command Mode using a configurable wake phrase (e.g. "Hey Orra, rewrite this").
-    /// Guards against empty wake phrases, matches flexible whitespace/punctuation between words,
-    /// and accepts common STT phonetic spellings of "Orra" ("aura", "ora", "aurora").
-    public static func detectCommandMode(transcript: String, wakePhrase: String) -> CommandModeMatch? {
+    /// Detects Command Mode using a configurable wake phrase (e.g. "Hey Orra, rewrite this"),
+    /// OR automatically when text is already selected and the speaker gives a short editing command
+    /// (e.g. "make it concise", "turn this into a list", "make it warmer").
+    public static func detectCommandMode(
+        transcript: String,
+        wakePhrase: String,
+        hasSelectedText: Bool = false
+    ) -> CommandModeMatch? {
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
         let words = wakePhrase
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
             .map { word -> String in
                 let token = String(word)
                 if token.caseInsensitiveCompare("orra") == .orderedSame {
-                    return #"(?:orra|aura|ora|aurora|ора)"#
+                    return #"(?:orra|aura|ora|aurora|ора|ра)"#
+                }
+                if token.caseInsensitiveCompare("hey") == .orderedSame {
+                    return #"(?:hey|hei|эй|he)"#
                 }
                 return NSRegularExpression.escapedPattern(for: token)
             }
-        guard !words.isEmpty else { return nil }
 
-        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let wakePattern = words.joined(separator: #"[\s,]+"#)
-        let pattern = #"^(?i)"# + wakePattern + #"(?:[\s,:\-–—]+)(.+)$"#
-
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
-            return nil
+        if !words.isEmpty {
+            let wakePattern = words.joined(separator: #"[\s,]*"#)
+            let pattern = #"^(?i)"# + wakePattern + #"(?:[\s,:\-–—]+)(.+)$"#
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) {
+                let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+                if let match = regex.firstMatch(in: trimmed, range: nsRange),
+                   match.numberOfRanges > 1,
+                   let instructionRange = Range(match.range(at: 1), in: trimmed) {
+                    let instruction = String(trimmed[instructionRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !instruction.isEmpty {
+                        return CommandModeMatch(instruction: instruction)
+                    }
+                }
+            }
         }
 
-        let nsRange = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
-        guard let match = regex.firstMatch(in: trimmed, range: nsRange),
-              match.numberOfRanges > 1,
-              let instructionRange = Range(match.range(at: 1), in: trimmed) else {
-            return nil
+        // When text is actively selected, recognize direct short editing commands without needing the wake phrase.
+        if hasSelectedText {
+            let stripped = trimmed
+                .replacingOccurrences(of: #"(?i)^(?:um|uh|ah|please|can you|could you)[\s,]+"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokenCount = stripped.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+            if tokenCount >= 2 && tokenCount <= 12 {
+                let editLeadPattern = #"(?i)^(?:make|turn|rewrite|shorten|summarize|summarise|fix|polish|expand|translate|format|convert|change|clean|improve|rephrase|simplify|condense|tighten|bullet|list)\b"#
+                if stripped.range(of: editLeadPattern, options: .regularExpression) != nil {
+                    return CommandModeMatch(instruction: stripped)
+                }
+            }
         }
 
-        let instruction = String(trimmed[instructionRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instruction.isEmpty else { return nil }
-        return CommandModeMatch(instruction: instruction)
+        return nil
     }
 
     /// Applies spoken voice commands (`new paragraph`, `new line`, trailing `press enter`).

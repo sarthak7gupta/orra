@@ -33,7 +33,7 @@ mkdir -p "$assets"
 manifest="$APP_DIR/Contents/Resources/Engines.plist"
 plutil -create xml1 "$manifest"
 plutil -insert version -string "$APP_VERSION" "$manifest"
-if [ "$SIGNING_IDENTITY" = "-" ]; then
+if [ "$SIGNING_IDENTITY" = "-" ] || [ "${LOCAL_ENGINES:-0}" = "1" ]; then
     plutil -insert local -bool YES "$manifest"
 fi
 plutil -insert files -dictionary "$manifest"
