@@ -2,15 +2,28 @@ import AppKit
 import OrraCore
 import SwiftUI
 
+@main
 @MainActor
-private final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class OrraAppMain {
+    static let delegate = OrraAppDelegate()
+
+    static func main() {
+        let app = NSApplication.shared
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+@MainActor
+final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let controller = AppController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Launch silently in the menu bar only (never pop Settings on Spotlight/Login launch).
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
         setupStatusItem()
         observeRecordingState()
     }
@@ -30,6 +43,39 @@ private final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showSettings()
         return false
+    }
+
+    /// Standard Edit + File (⌘W) + App (⌘Q) menu so ⌘W, ⌘C, ⌘V, ⌘A work inside Settings.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "Orra")
+        appMenu.addItem(withTitle: "Open Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit Orra", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        let fileMenuItem = NSMenuItem()
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenuItem.submenu = fileMenu
+        mainMenu.addItem(fileMenuItem)
+
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     private func observeRecordingState() {
@@ -144,6 +190,7 @@ private final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
         window.setContentSize(NSSize(width: 820, height: 560))
         window.center()
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.delegate = self
         self.settingsWindow = window
         return window
@@ -158,26 +205,6 @@ private final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDe
                 NSApp.setActivationPolicy(.accessory)
             }
             NSApp.deactivate()
-        }
-    }
-}
-
-@main
-struct OrraApp: App {
-    @NSApplicationDelegateAdaptor(OrraAppDelegate.self) private var delegate
-
-    var body: some Scene {
-        // Keep Settings scene only so SwiftUI's App lifecycle stays alive without auto-opening a window on launch.
-        Settings {
-            EmptyView()
-        }
-        .commands {
-            CommandGroup(after: .saveItem) {
-                Button("Close Settings") {
-                    NSApp.keyWindow?.performClose(nil)
-                }
-                .keyboardShortcut("w", modifiers: .command)
-            }
         }
     }
 }
