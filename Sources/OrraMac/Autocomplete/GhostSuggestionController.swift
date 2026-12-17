@@ -11,8 +11,8 @@ public final class GhostSuggestionModel {
 }
 
 /// Non-activating floating NSPanel that displays context-aware ghost completion text
-/// anchored right beside the active caret (when `AXBoundsForRange` is available)
-/// or gracefully anchored to the focused text field in Electron/web apps.
+/// positioned cleanly below the active caret line (or anchored to the focused text field
+/// when `AXBoundsForRange` is unavailable in Electron/web apps).
 @MainActor
 public final class GhostSuggestionController {
     private var panel: NSPanel?
@@ -31,7 +31,9 @@ public final class GhostSuggestionController {
         model.isVisible = true
 
         let panel = ensurePanel()
-        let estimatedWidth = min(440, max(120, CGFloat(suggestion.count) * 7.2 + 54))
+        let font = NSFont.systemFont(ofSize: 12.5)
+        let measured = (suggestion as NSString).size(withAttributes: [.font: font]).width
+        let estimatedWidth = min(440, max(120, ceil(measured) + 58))
         let height: CGFloat = 32
         panel.setContentSize(NSSize(width: estimatedWidth, height: height))
 
@@ -62,7 +64,7 @@ public final class GhostSuggestionController {
             defer: false
         )
         panel.isFloatingPanel = true
-        panel.level = .floating
+        panel.level = .popUpMenu
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -80,21 +82,19 @@ public final class GhostSuggestionController {
     }
 
     /// Converts Accessibility top-left screen coordinates to AppKit bottom-left coordinates
-    /// and clamps cleanly within the active screen's visible frame.
+    /// and places the pill just below the caret line so it never obscures text after the cursor.
     private func computeAppKitOrigin(
         panelSize: NSSize,
         caretRectAX: CGRect?,
         fieldRectAX: CGRect?
     ) -> NSPoint {
-        // Primary display height defines the global AX-to-AppKit Y-flip origin on macOS.
         let primaryHeight = NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 900
 
         var candidate: NSPoint?
         if let caret = caretRectAX {
-            let appKitY = primaryHeight - caret.maxY - 4
-            candidate = NSPoint(x: caret.maxX + 6, y: appKitY)
+            let appKitY = primaryHeight - caret.maxY - panelSize.height - 4
+            candidate = NSPoint(x: caret.maxX, y: appKitY)
         } else if let field = fieldRectAX {
-            // Fallback anchor: just below the bottom-left of the focused text field.
             let appKitY = primaryHeight - field.maxY - panelSize.height - 6
             candidate = NSPoint(x: field.minX, y: appKitY)
         }
@@ -125,24 +125,24 @@ private struct GhostSuggestionView: View {
         HStack(spacing: 8) {
             Text(model.text)
                 .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.white.opacity(0.84))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Text(model.acceptBadge)
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(.white.opacity(0.92))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(Color.black.opacity(0.84))
+                .fill(Color.black.opacity(0.86))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(.white.opacity(0.14), lineWidth: 1)
+                        .strokeBorder(.white.opacity(0.15), lineWidth: 1)
                 )
         )
     }

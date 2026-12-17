@@ -75,6 +75,9 @@ public final class AppController {
         hotkeyMonitor.onTypingEvent = { [weak self] event in
             self?.autocomplete.handleKeyDown(event) ?? false
         }
+        hotkeyMonitor.onPointerEvent = { [weak self] in
+            self?.autocomplete.dismiss()
+        }
 
         installSystemObservers()
         refreshDevices()

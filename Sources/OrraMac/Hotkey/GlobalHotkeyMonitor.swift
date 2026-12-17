@@ -43,9 +43,11 @@ public final class GlobalHotkeyMonitor {
     private var doubleTapTimer: DispatchWorkItem?
 
     public var onAction: ((TalkGestureAction) -> Void)?
-    /// Optional hook for Tab-autocomplete keystroke handling (only called when not dictating).
+    /// Optional hook for Tab-autocomplete keystroke handling (only called when `isActiveTap == true` and not dictating).
     /// Returns `true` to consume the keystroke (e.g., Tab to accept or Esc to dismiss ghost text).
     public var onTypingEvent: ((TypingKeyEvent) -> Bool)?
+    /// Called on global mouse-down or scroll events so stale ghost suggestions dismiss immediately.
+    public var onPointerEvent: (() -> Void)?
 
     public init(triggerKey: TalkTriggerKey = .fnGlobe) {
         self.triggerKey = triggerKey
@@ -104,7 +106,10 @@ public final class GlobalHotkeyMonitor {
 
         let eventMask =
             (CGEventMask(1) << CGEventType.flagsChanged.rawValue) |
-            (CGEventMask(1) << CGEventType.keyDown.rawValue)
+            (CGEventMask(1) << CGEventType.keyDown.rawValue) |
+            (CGEventMask(1) << CGEventType.leftMouseDown.rawValue) |
+            (CGEventMask(1) << CGEventType.rightMouseDown.rawValue) |
+            (CGEventMask(1) << CGEventType.scrollWheel.rawValue)
 
         let selfPtr = Unmanaged.passUnretained(self).toOpaque()
         let callback: CGEventTapCallBack = { _, type, event, userInfo -> Unmanaged<CGEvent>? in
@@ -182,6 +187,13 @@ public final class GlobalHotkeyMonitor {
 
         let now = ProcessInfo.processInfo.systemUptime
 
+        if type == .leftMouseDown || type == .rightMouseDown || type == .scrollWheel {
+            if let onPointerEvent {
+                DispatchQueue.main.async { onPointerEvent() }
+            }
+            return false
+        }
+
         if type == .flagsChanged {
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             guard keyCode == triggerKey.keyCode else { return false }
@@ -220,9 +232,9 @@ public final class GlobalHotkeyMonitor {
                     // Consume Escape while Orra had an active recording.
                     return isActiveTap
                 }
-                // Otherwise let autocomplete handle Escape if a ghost suggestion is visible.
-                if let onTypingEvent, onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
-                    return isActiveTap
+                // Only let autocomplete handle Escape when tap can actively consume events.
+                if isActiveTap, let onTypingEvent, onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
+                    return true
                 }
                 return false
             } else if isTriggerDown || stateMachine.state != .idle {
@@ -231,9 +243,9 @@ public final class GlobalHotkeyMonitor {
                     doubleTapTimer?.cancel()
                     emitActionAsync(action)
                 }
-            } else if let onTypingEvent {
+            } else if isActiveTap, let onTypingEvent {
                 if onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags)) {
-                    return isActiveTap
+                    return true
                 }
             }
         }

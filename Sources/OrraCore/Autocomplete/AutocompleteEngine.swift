@@ -77,12 +77,14 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
 public enum AutocompleteEngine {
     /// Apps where Tab is already owned by code/shell completion; auto-disabled by default.
     public static let defaultDisabledBundleIDs: Set<String> = [
+        "app.orra.mac", // Never autocomplete inside Orra itself
         "com.apple.dt.xcode",
         "com.todesktop.230313mzl4w4u92", // Cursor
         "com.microsoft.vscode",
         "com.microsoft.vscodeinsiders",
         "dev.zed.zed",
         "com.sublimetext.4",
+        "com.google.android.studio",
         "com.apple.terminal",
         "com.googlecode.iterm2",
         "com.mitchellh.ghostty",
@@ -189,28 +191,35 @@ public enum AutocompleteEngine {
         return PromptPair(system: system, user: userJSON)
     }
 
-    /// Cleans raw LLM output into a safe, single-paragraph inline continuation.
-    /// Removes accidental prefix-tail repetition, wrapping quotes, and caps length.
+    /// Cleans raw LLM output into a safe, single-line inline continuation.
+    /// Removes accidental prefix-tail repetition (whitespace 1-char collapse; >=3 chars for text so
+    /// mid-word double letters like "plan"+"ning" or "at"+"the" are never corrupted).
     public static func sanitizeSuggestion(_ raw: String, prefix: String) -> String? {
         var text = raw.replacingOccurrences(of: "\r\n", with: "\n")
-        // Keep only the first line for clean inline ghost text.
-        if let firstLine = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first {
-            text = String(firstLine)
+        // Skip leading blank lines, then take the first non-empty line.
+        let lines = text.components(separatedBy: "\n")
+        guard let firstNonEmpty = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            return nil
         }
-        text = text.trimmingCharacters(in: .newlines)
+        text = firstNonEmpty
 
         // Strip wrapping double quotes if the model quoted the entire completion.
         if text.count >= 2, text.hasPrefix("\""), text.hasSuffix("\"") {
             text = String(text.dropFirst().dropLast())
         }
 
-        // Remove accidental overlap with the tail of `prefix` (longest overlap up to 32 chars).
+        // Collapse duplicate single space when prefix already ends with whitespace and suggestion starts with space.
+        if prefix.last?.isWhitespace == true, text.first == " " {
+            text = String(text.dropFirst())
+        }
+
+        // Remove accidental multi-character overlap (>= 3 chars) with the tail of `prefix`.
         let maxOverlap = min(32, prefix.count, text.count)
-        if maxOverlap > 0 {
-            let loweredPrefix = prefix.lowercased()
-            let loweredText = text.lowercased()
-            for len in stride(from: maxOverlap, through: 1, by: -1) {
-                if loweredPrefix.hasSuffix(loweredText.prefix(len)) {
+        if maxOverlap >= 3 {
+            for len in stride(from: maxOverlap, through: 3, by: -1) {
+                let prefixTail = String(prefix.suffix(len))
+                let textHead = String(text.prefix(len))
+                if prefixTail.caseInsensitiveCompare(textHead) == .orderedSame {
                     text = String(text.dropFirst(len))
                     break
                 }

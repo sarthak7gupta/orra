@@ -35,8 +35,9 @@ public struct TypingKeyEvent: Sendable {
     }
 }
 
-/// Coordinates debounced, PID-verified context-aware Tab autocomplete.
-/// - Cancels immediately on next keystroke, app switch, dictation start, sleep, or lock.
+/// Coordinates debounced, PID- and caret-verified context-aware Tab autocomplete.
+/// - Offloads AX cursor-context reads off `@MainActor` so typing is never stalled.
+/// - Cancels immediately on next keystroke, navigation/shortcut key, mouse click, scroll, app switch, dictation, sleep, or lock.
 /// - Hard-skips IDEs, terminals, password managers, and `AXSecureTextField`.
 @MainActor
 public final class AutocompleteCoordinator {
@@ -44,6 +45,7 @@ public final class AutocompleteCoordinator {
         let text: String
         let targetPID: pid_t
         let targetBundleID: String?
+        let caretLocation: Int
     }
 
     private let overlay = GhostSuggestionController()
@@ -65,7 +67,7 @@ public final class AutocompleteCoordinator {
         activeSuggestion != nil
     }
 
-    /// Handles a global keyDown event synchronously in the CGEventTap decision path.
+    /// Handles a global keyDown event synchronously in the active CGEventTap decision path.
     /// Returns `true` ONLY when consuming the accept key or Escape to dismiss a visible suggestion.
     public func handleKeyDown(_ event: TypingKeyEvent) -> Bool {
         guard let settings = settingsProvider?(),
@@ -81,12 +83,12 @@ public final class AutocompleteCoordinator {
                 dismiss()
                 let preserve = settings.preserveClipboard
                 DispatchQueue.main.async {
-                    _ = AccessibilityBridge.insertText(
+                    _ = AccessibilityBridge.insertAutocomplete(
                         suggestion.text,
-                        pressEnter: false,
-                        preserveClipboard: preserve,
                         expectedTargetPID: suggestion.targetPID,
-                        expectedBundleID: suggestion.targetBundleID
+                        expectedBundleID: suggestion.targetBundleID,
+                        expectedCaretLocation: suggestion.caretLocation,
+                        preserveClipboard: preserve
                     )
                 }
                 return true
@@ -99,14 +101,20 @@ public final class AutocompleteCoordinator {
             dismiss()
         }
 
-        // Ignore shortcuts (Cmd+C, Ctrl+R, etc.) and navigation/function keys.
-        guard !event.hasCommandOrControl else { return false }
+        // Navigation, function keys, Return, and shortcuts ALWAYS cancel pending debounce/requests.
         let nonTypingKeys: Set<Int64> = [
             Int64(kVK_Escape), Int64(kVK_Tab), Int64(kVK_Return), Int64(kVK_ANSI_KeypadEnter),
             Int64(kVK_UpArrow), Int64(kVK_DownArrow), Int64(kVK_LeftArrow), Int64(kVK_RightArrow),
-            Int64(kVK_Home), Int64(kVK_End), Int64(kVK_PageUp), Int64(kVK_PageDown)
+            Int64(kVK_Home), Int64(kVK_End), Int64(kVK_PageUp), Int64(kVK_PageDown),
+            Int64(kVK_ForwardDelete), Int64(kVK_Help),
+            Int64(kVK_F1), Int64(kVK_F2), Int64(kVK_F3), Int64(kVK_F4),
+            Int64(kVK_F5), Int64(kVK_F6), Int64(kVK_F7), Int64(kVK_F8),
+            Int64(kVK_F9), Int64(kVK_F10), Int64(kVK_F11), Int64(kVK_F12)
         ]
-        guard !nonTypingKeys.contains(event.keyCode) else { return false }
+        if event.hasCommandOrControl || nonTypingKeys.contains(event.keyCode) {
+            dismiss()
+            return false
+        }
 
         scheduleDebouncedCompletion(settings: settings)
         return false
@@ -146,24 +154,12 @@ public final class AutocompleteCoordinator {
             bundleID: target.bundleID,
             autocompleteSettings: settings.autocomplete,
             userExcludedBundleIDs: settings.excludedBundleIDs
-        ) else {
+        ), let pid = target.pid else {
             return
         }
 
-        guard let pid = target.pid,
-              let cursorCtx = AccessibilityBridge.readCursorContext(expectedPID: pid) else {
-            return
-        }
-
-        guard AutocompleteEngine.shouldTrigger(
-            bundleID: target.bundleID,
-            prefix: cursorCtx.prefix,
-            autocompleteSettings: settings.autocomplete,
-            userExcludedBundleIDs: settings.excludedBundleIDs
-        ) else {
-            return
-        }
-
+        let autoSettings = settings.autocomplete
+        let excludedBundles = settings.excludedBundleIDs
         let effectiveStyle = AppContextResolver.resolveStyle(
             defaultStyle: settings.style,
             appAwareEnabled: settings.appAwareStylesEnabled,
@@ -171,29 +167,43 @@ public final class AutocompleteCoordinator {
             bundleID: target.bundleID,
             appName: target.appName
         )
-
-        let prompt = AutocompleteEngine.buildPrompt(
-            prefix: cursorCtx.prefix,
-            suffix: cursorCtx.suffix,
-            appName: target.appName,
-            style: effectiveStyle
-        )
-
-        let autoSettings = settings.autocomplete
         let keychain = self.keychain
 
         requestTask?.cancel()
         requestTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                guard let llm = try AutocompleteEngine.makeProvider(settings: autoSettings, secrets: keychain) else {
-                    return
+            // Offload AX cursor reads & Keychain lookup off @MainActor so the CGEventTap never stalls.
+            let fetched: (TextFieldCursorContext, LLMProvider)? = await Task.detached(priority: .userInitiated) {
+                guard let cursorCtx = AccessibilityBridge.readCursorContext(expectedPID: pid) else {
+                    return nil
                 }
+                guard AutocompleteEngine.shouldTrigger(
+                    bundleID: target.bundleID,
+                    prefix: cursorCtx.prefix,
+                    autocompleteSettings: autoSettings,
+                    userExcludedBundleIDs: excludedBundles
+                ) else {
+                    return nil
+                }
+                guard let llm = try? AutocompleteEngine.makeProvider(settings: autoSettings, secrets: keychain) else {
+                    return nil
+                }
+                return (cursorCtx, llm)
+            }.value
+
+            guard let self, !Task.isCancelled, self.generation == activeGen else { return }
+            guard let (cursorCtx, llm) = fetched else { return }
+
+            let prompt = AutocompleteEngine.buildPrompt(
+                prefix: cursorCtx.prefix,
+                suffix: cursorCtx.suffix,
+                appName: target.appName,
+                style: effectiveStyle
+            )
+
+            do {
                 let raw = try await llm.complete(prompt: prompt)
                 guard !Task.isCancelled, self.generation == activeGen else { return }
                 guard !(self.isDictatingProvider?() ?? false) else { return }
-
-                // Verify user is still in the exact same application before showing ghost text.
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
 
                 guard let cleaned = AutocompleteEngine.sanitizeSuggestion(raw, prefix: cursorCtx.prefix) else {
@@ -203,7 +213,8 @@ public final class AutocompleteCoordinator {
                 self.activeSuggestion = ActiveSuggestion(
                     text: cleaned,
                     targetPID: pid,
-                    targetBundleID: target.bundleID
+                    targetBundleID: target.bundleID,
+                    caretLocation: cursorCtx.caretLocation
                 )
                 self.overlay.show(
                     suggestion: cleaned,

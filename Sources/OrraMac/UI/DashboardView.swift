@@ -416,7 +416,7 @@ private struct AutocompleteTab: View {
                 Toggle("Enable inline Tab autocomplete", isOn: $controller.settings.autocomplete.enabled)
                     .onChange(of: controller.settings.autocomplete.enabled) { _, _ in controller.persistSettings() }
 
-                Text("Suggests short context-aware completions when you pause typing. Auto-disabled in IDEs (Cursor, Xcode, VS Code, JetBrains), terminals, and password fields/managers.")
+                Text("Sends up to 500 characters before and 200 characters after your cursor to \(controller.settings.autocomplete.provider.displayName) when you pause typing. Auto-disabled in IDEs (Cursor, Xcode, VS Code, JetBrains), terminals, and password fields/managers. Requires Accessibility for active Tab consumption.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
