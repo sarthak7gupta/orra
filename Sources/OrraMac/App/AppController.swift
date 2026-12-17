@@ -71,6 +71,11 @@ public final class AppController {
     public var modelDownloadProgress: [ManagedModel: ModelInstallProgress] = [:]
     public var downloadedModels: Set<ManagedModel> = []
     public var autocorrectProfile: PersonalTypingProfile = PersonalTypingProfile()
+    public var tabWordsAccepted: Int = 0
+    public var tabCharactersSaved: Int = 0
+
+    private static let tabWordsAcceptedKey = "orra.stats.tabWordsAccepted"
+    private static let tabCharactersSavedKey = "orra.stats.tabCharactersSaved"
 
     private let store = SettingsStore()
     private let keychain = KeychainStore()
@@ -105,7 +110,17 @@ public final class AppController {
         self.history = store.loadHistory()
         self.autocomplete = AutocompleteCoordinator(keychain: keychain)
         self.autocorrectProfile = autocorrect.profile
+        self.tabWordsAccepted = UserDefaults.standard.integer(forKey: Self.tabWordsAcceptedKey)
+        self.tabCharactersSaved = UserDefaults.standard.integer(forKey: Self.tabCharactersSavedKey)
         hotkeyMonitor.setTriggerKey(loaded.triggerKey)
+
+        autocomplete.onSuggestionAccepted = { [weak self] chunk in
+            guard let self else { return }
+            self.tabWordsAccepted += 1
+            self.tabCharactersSaved += chunk.count
+            UserDefaults.standard.set(self.tabWordsAccepted, forKey: Self.tabWordsAcceptedKey)
+            UserDefaults.standard.set(self.tabCharactersSaved, forKey: Self.tabCharactersSavedKey)
+        }
 
         autocomplete.settingsProvider = { [weak self] in
             self?.settings ?? OrraSettings()

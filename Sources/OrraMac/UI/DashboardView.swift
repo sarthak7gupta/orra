@@ -125,12 +125,29 @@ private struct HomeTab: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                // Stats grid
-                HStack(spacing: 12) {
-                    StatCard(title: "Words (7d)", value: "\(controller.wordsThisWeek)")
-                    StatCard(title: "Avg WPM", value: "\(controller.averageWPM)")
-                    StatCard(title: "Time Saved", value: "\(controller.estimatedMinutesSaved) min")
-                    StatCard(title: "Dictations", value: "\(controller.history.count)")
+                // Separate Dictation vs Typing stats
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Dictation", systemImage: "waveform")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        StatCard(title: "Words (7d)", value: "\(controller.wordsThisWeek)")
+                        StatCard(title: "Avg WPM", value: "\(controller.averageWPM)")
+                        StatCard(title: "Time Saved", value: "\(controller.estimatedMinutesSaved) min")
+                        StatCard(title: "Dictations", value: "\(controller.history.count)")
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Typing", systemImage: "keyboard")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 12) {
+                        StatCard(title: "Tab Words", value: "\(controller.tabWordsAccepted)")
+                        StatCard(title: "Chars Saved", value: "\(controller.tabCharactersSaved)")
+                        StatCard(title: "Auto-Fixes", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
+                        StatCard(title: "Learned Words", value: "\(controller.autocorrectProfile.vocabulary.count)")
+                    }
                 }
 
                 GroupBox("macOS Permissions") {

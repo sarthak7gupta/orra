@@ -65,6 +65,7 @@ public final class AutocompleteCoordinator {
 
     public var settingsProvider: (() -> OrraSettings)?
     public var isDictatingProvider: (() -> Bool)?
+    public var onSuggestionAccepted: ((String) -> Void)?
 
     public init(keychain: KeychainStore) {
         self.keychain = keychain
@@ -95,6 +96,7 @@ public final class AutocompleteCoordinator {
                 let expectedCaret = suggestion.caretLocation
                 typedBuffer.append(chunk)
                 if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
+                onSuggestionAccepted?(chunk)
 
                 let preserve = settings.preserveClipboard
                 let targetPID = suggestion.targetPID
