@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Orra — Voice dictation and autocomplete for Mac</title>
-  <meta name="description" content="Dictate messages, emails and prompts on your Mac. Use on-device speech recognition or bring your own API keys.">
+  <title>Orra — Voice dictation, autocomplete and local auto-correct for Mac</title>
+  <meta name="description" content="Dictate messages, emails and prompts on your Mac, accept Tab completions, and get 100% on-device auto-correct that learns your vocabulary and typing patterns.">
   <link rel="icon" href="app-icon.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@1&display=swap">
@@ -36,12 +36,12 @@
   <main class="frame">
     <section class="hero hero-grid wrap">
       <div class="hero-copy">
-        <span class="eyebrow"><span class="pill-dot"></span> Voice dictation for Mac</span>
-        <h1>Speak freely.<br><em>Tab to finish.</em></h1>
-        <p class="hero-lead" data-fade>Hold Fn to dictate a message, email or prompt. Orra adapts your words to the app you’re in.</p>
+        <span class="eyebrow"><span class="pill-dot"></span> Voice dictation &amp; typing intelligence for Mac</span>
+        <h1>Speak freely.<br><em>Tab to <span class="hero-caret" aria-hidden="true"></span><span class="hero-ghost" title="Tab completion preview">finish.</span></em></h1>
+        <p class="hero-lead" data-fade>Write 3× faster across every Mac app. Hold Fn to turn spoken thoughts into clean messages, emails, and prompts—or type at full speed with Tab completions and local auto-correct.</p>
         <div class="actions">
           <a class="button primary" href="#install">Get Orra for Mac <span aria-hidden="true">↓</span></a>
-          <a class="button outline" href="#demo">Try the demo</a>
+          <a class="button outline" href="#features">Explore features</a>
         </div>
         <span class="hero-meta">macOS 14+ · Apple silicon &amp; Intel</span>
       </div>
@@ -57,7 +57,7 @@
         </div>
         <div class="wave">
           <svg viewBox="0 -33 600 216" preserveAspectRatio="none" aria-hidden="true">
-            <defs><linearGradient id="signal" gradientUnits="userSpaceOnUse" x2="600"><stop stop-color="#ffb55e"/><stop offset=".5" stop-color="#ff7355"/><stop offset="1" stop-color="#fc4887"/></linearGradient></defs>
+            <defs><linearGradient id="signal" gradientUnits="userSpaceOnUse" x2="600"><stop stop-color="#ff4b66"/><stop offset=".5" stop-color="#eb2856"/><stop offset="1" stop-color="#ff3b78"/></linearGradient></defs>
             <g stroke="url(#signal)" fill="none"><g></g><g></g><g></g></g>
           </svg>
           <p>“Hey Maya, um, can we move the design review to Friday at two?”</p>
@@ -65,46 +65,56 @@
         <div class="modes" role="group" aria-label="Choose an example">
           <button aria-pressed="true">Slack</button><button aria-pressed="false">Mail</button>
           <button aria-pressed="false">AI prompt</button><button aria-pressed="false">Tab ⇥</button>
+          <button aria-pressed="false">Auto-Correct</button>
         </div>
         <div class="result" aria-live="polite">
-          <p>Hey Maya! Can we move the design review to Friday at 2 PM?</p>
-          <p hidden>Hi Maya,<br>Would Friday at 2 PM work for our design review?</p>
-          <p hidden>Draft a message asking Maya to reschedule the design review for Friday at 2 PM.</p>
-          <p hidden>Hey Maya, can we move the design review <span id="ghost">to Friday at 2 PM?</span></p>
+          <p data-type="Hey Maya! Can we move the design review to Friday at 2 PM?">Hey Maya! Can we move the design review to Friday at 2 PM?</p>
+          <p hidden data-type="Hi Maya,&#10;Would Friday at 2 PM work for our design review?">Hi Maya,<br>Would Friday at 2 PM work for our design review?</p>
+          <p hidden data-type="Draft a message asking Maya to reschedule the design review for Friday at 2 PM.">Draft a message asking Maya to reschedule the design review for Friday at 2 PM.</p>
+          <p hidden data-tab-prefix="Hey Maya, can we move the design review "><span class="typed-prefix">Hey Maya, can we move the design review </span><span class="typing-caret" aria-hidden="true"></span><span id="ghost">to Friday at 2 PM?</span></p>
+          <p hidden id="autocorrect-demo">Hey <span class="ac-learned" title="Protected personal vocabulary">Maya</span>, <span class="ac-fix" data-from="teh" data-to="the">the</span> design <span class="ac-fix" data-from="reveiw" data-to="review">review</span> is at 2 PM.<span class="typing-caret" aria-hidden="true"></span></p>
         </div>
         <button id="accept" hidden>Press Tab or click to accept</button>
+        <button id="ac-undo" hidden><span class="backspace-key" aria-hidden="true">⌫</span>Undo last fix · Replay</button>
       </section>
     </section>
     <div class="specs wrap">
-      <span><b>3 MB</b> Universal DMG</span><span><b>Swift 6</b> Native app</span>
-      <span><b>MIT</b> License</span><span><b>$0</b> Orra license fee</span>
+      <span><b>3× faster</b> Speak at ~150 WPM</span><span><b>3 MB</b> Universal DMG</span>
+      <span><b>Swift 6</b> Native Mac app</span><span><b>$0</b> MIT open source</span>
     </div>
     <section id="features" class="section wrap">
       <div class="section-head">
-        <div><span class="kicker">01 / Workflow</span><h2>From voice to <em>cursor.</em></h2></div>
-        <p>Orra runs from your menu bar and writes directly at your cursor.</p>
+        <div><span class="kicker">01 / Workflow</span><h2>Think out loud. <em>Ship faster.</em></h2></div>
+        <p>Clear your inbox, write sharper AI prompts, and get more done at speaking speed—right at your cursor, with zero tab-switching.</p>
       </div>
       <div class="feature-grid" data-fade>
         <article class="feature-card">
           <div class="feature-card-top">
             <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg>
-            Dictation <kbd>Fn</kbd>
+            Dictation <kbd>⌃Fn</kbd>
           </div>
-          <div class="feature-body"><h3>Keep your hands free</h3><p>Double-tap your shortcut to keep recording. Press Esc to cancel.</p></div>
+          <div class="feature-body"><h3>Keep your hands free</h3><p>Hold Fn to talk, or press Ctrl + Fn for hands-free mode. Tap Fn to stop or Esc to cancel.</p></div>
         </article>
         <article class="feature-card">
           <div class="feature-card-top">
             <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M8 9v11M6 6.5h.1M9 6.5h.1"/></svg>
             App styles <kbd class="command-key">⌘</kbd>
           </div>
-          <div class="feature-body"><h3>Match the conversation</h3><p>Set a casual tone for Slack and a more formal one for Mail.</p></div>
+          <div class="feature-body"><h3>Polish without summarizing</h3><p>Adapts tone for Slack, Mail, Notes and coding prompts—cleaning fillers and self-corrections while keeping every detail intact.</p></div>
         </article>
         <article class="feature-card">
           <div class="feature-card-top">
             <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h6M6 5v14M3 19h6M11 12h8m-4-4 4 4-4 4M22 6v12"/></svg>
             Autocomplete <kbd>Tab ⇥</kbd>
           </div>
-          <div class="feature-body"><h3>Finish a sentence</h3><p>Pause for a suggestion. Press Tab to accept it or keep typing to dismiss it.</p></div>
+          <div class="feature-body"><h3>Finish a sentence</h3><p>Pause for a context-aware ghost suggestion. Press Tab to accept it or keep typing to dismiss it.</p></div>
+        </article>
+        <article class="feature-card">
+          <div class="feature-card-top">
+            <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+            Auto-Correct <kbd><span class="backspace-key" aria-hidden="true">⌫</span>Undo</kbd>
+          </div>
+          <div class="feature-body"><h3>Learns how you type</h3><p>100% on-device auto-correct that learns your personal vocabulary, recurring typo habits and word pairs. Press Backspace once to revert and protect any word.</p></div>
         </article>
       </div>
     </section>
@@ -177,6 +187,12 @@
               <td>Varies by service and plan</td>
               <td>Varies by app</td>
             </tr>
+            <tr>
+              <th scope="row">Learning auto-correct</th>
+              <td>On-device vocabulary, typo patterns &amp; ⌫ undo</td>
+              <td>Not included</td>
+              <td>Cloud-only or none</td>
+            </tr>
           </tbody>
         </table>
       </div>
@@ -190,7 +206,8 @@
       <dl data-fade>
         <dt>On device</dt><dd>Use Apple Speech or install Parakeet or Whisper in Local Models. Add Gemma, Qwen, Llama or Mistral for offline edits and suggestions.</dd>
         <dt>Cloud services</dt><dd>Speech providers receive audio. Writing providers receive text and any context you enable. Bring your own keys for Groq, OpenAI or Gemini.</dd>
-        <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. It skips terminals and supported password managers.</dd>
+        <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. It skips terminals, IDEs and supported password managers.</dd>
+        <dt>Local typing profile</dt><dd>Auto-correct learns your vocabulary, recurring typo habits and word pairs entirely on-device in a private 0600 file you can inspect or reset anytime.</dd>
       </dl>
     </section>
     <section class="section wrap" id="security">
@@ -259,8 +276,8 @@
           <h2 aria-label="Get Orra for Mac">
             <span class="cta-slot" aria-hidden="true">
               <span class="cta-slot-item is-current">Get Orra <em>for Mac.</em></span>
-              <span class="cta-slot-item">Dictate <em>a reply.</em></span>
-              <span class="cta-slot-item">Polish <em>a draft.</em></span>
+              <span class="cta-slot-item">Write <em>3× faster.</em></span>
+              <span class="cta-slot-item">Finish <em>in seconds.</em></span>
             </span>
           </h2>
           <button id="banner-toggle" aria-label="Pause banner animation">
