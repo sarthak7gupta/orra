@@ -476,14 +476,15 @@ public enum ProviderFactory {
     public static func makeLLM(
         settings: OrraSettings,
         secrets: SecretStoring,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        modelManager: LocalModelManager = LocalModelManager()
     ) throws -> LLMProvider? {
         guard settings.llmProvider != .none else { return nil }
         if settings.llmProvider == .managed {
             guard let model = ManagedModel.text.first(where: { $0.id == settings.llmModel }) else {
                 throw OrraError.localModelMissing(settings.llmModel)
             }
-            return try ManagedEngine(model: model, manager: LocalModelManager())
+            return try ManagedEngine(model: model, manager: modelManager)
         }
         let trimmedCustom = settings.llmCustomBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let baseURL = (settings.llmProvider == .customOpenAI && !trimmedCustom.isEmpty)

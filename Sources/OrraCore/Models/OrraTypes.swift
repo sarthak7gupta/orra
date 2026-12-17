@@ -286,11 +286,11 @@ public struct OrraSettings: Codable, Sendable, Equatable {
 
     public init(
         triggerKey: TalkTriggerKey = .fnGlobe,
-        sttProvider: STTProviderKind = .groq,
-        sttModel: String = STTProviderKind.groq.defaultModel,
+        sttProvider: STTProviderKind = .appleSpeech,
+        sttModel: String? = nil,
         sttCustomBaseURL: String = "",
-        llmProvider: LLMProviderKind = .groq,
-        llmModel: String = LLMProviderKind.groq.defaultModel,
+        llmProvider: LLMProviderKind = .none,
+        llmModel: String? = nil,
         llmCustomBaseURL: String = "",
         style: DictationStyle = .clean,
         customStylePrompt: String = "",
@@ -310,10 +310,10 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     ) {
         self.triggerKey = triggerKey
         self.sttProvider = sttProvider
-        self.sttModel = sttModel
+        self.sttModel = sttModel ?? sttProvider.defaultModel
         self.sttCustomBaseURL = sttCustomBaseURL
         self.llmProvider = llmProvider
-        self.llmModel = llmModel
+        self.llmModel = llmModel ?? llmProvider.defaultModel
         self.llmCustomBaseURL = llmCustomBaseURL
         self.style = style
         self.customStylePrompt = customStylePrompt

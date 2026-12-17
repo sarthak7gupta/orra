@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// Only these repositories and file names may be installed. Remote metadata
 /// supplies a revision and content digests, never paths or executable code.
@@ -84,25 +85,28 @@ private struct Snapshot: Decodable {
     }
 }
 
-final class TransferProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    let report: @Sendable (Int64) -> Void
-    private let lock = NSLock()
-    private var lastReport: Int64 = 0
-    init(_ report: @escaping @Sendable (Int64) -> Void) { self.report = report }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        // Do not enqueue UI work for every network packet.
-        let notify = lock.withLock {
-            guard totalBytesWritten - lastReport >= 1_048_576 else { return false }
-            lastReport = totalBytesWritten
-            return true
-        }
-        if notify { report(totalBytesWritten) }
-    }
+public enum ModelInstallProgress: Sendable, Equatable {
+    case checking
+    case downloading(received: Int64, total: Int64)
+    case verifying
+    case finished
 }
 
 extension LocalModelManager {
+    func downloadAsset(from url: URL, model: ManagedModel,
+                       report: @escaping @Sendable (Int64) -> Void) async throws -> (URL, URLResponse) {
+        // Limit updates to roughly one per half-megabyte.
+        let lastReport = OSAllocatedUnfairLock(initialState: Int64(0))
+        return try await downloadWithProgress(from: url, model: model) { received, _ in
+            let notify = lastReport.withLock { last in
+                guard received > last, last == 0 || received - last >= 524_288 else { return false }
+                last = received
+                return true
+            }
+            if notify { report(received) }
+        }
+    }
+
     func location(_ model: ManagedModel) -> URL {
         modelsDirectory.appendingPathComponent(model.id)
     }
@@ -149,8 +153,20 @@ extension LocalModelManager {
     /// Check content, not repository timestamps (a README change is not a model update).
     /// Return false if already current. Keep the previous installation live until commit.
     public func install(_ model: ManagedModel, progress: @escaping @Sendable (Double) -> Void) async throws -> Bool {
+        try await installWithProgress(model) { state in
+            switch state {
+            case .checking: progress(0)
+            case .downloading(let bytes, let total): progress(min(0.99, Double(bytes) / Double(total)))
+            case .verifying: progress(0.99)
+            case .finished: progress(1)
+            }
+        }
+    }
+
+    public func installWithProgress(_ model: ManagedModel, progress: @escaping @Sendable (ModelInstallProgress) -> Void) async throws -> Bool {
         try beginChange(model)
         defer { endChange(model) }
+        progress(.checking)
         try Task.checkCancellation()
         try checkDestination(model)
         let meta = URL(string: "https://huggingface.co/api/models/\(model.repository)?blobs=true")!
@@ -173,13 +189,18 @@ extension LocalModelManager {
         }
         let engineBytes = hasEngine(model) ? 0 : catalog?.files[model.engine]?.size ?? 0
         let total = assets.reduce(engineBytes) { $0 + $1.size }
+        if engineBytes > 0 { progress(.downloading(received: 0, total: total)) }
         let changed = try await ensureEngine(model) { bytes in
-            progress(min(0.99, Double(min(bytes, engineBytes)) / Double(total)))
+            progress(.downloading(received: min(bytes, engineBytes), total: total))
         }
         defer { removeUnusedEngine(model) }
         try Task.checkCancellation()
-        if installed(model), try assets.allSatisfy({ try $0.matches(file($0.rfilename, for: model)) }) {
-            return changed
+        if installed(model) {
+            progress(.verifying)
+            if try assets.allSatisfy({ try $0.matches(file($0.rfilename, for: model)) }) {
+                progress(.finished)
+                return changed
+            }
         }
         let fm = FileManager.default
         try fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
@@ -195,10 +216,11 @@ extension LocalModelManager {
         for asset in assets {
             try Task.checkCancellation()
             let url = URL(string: "https://huggingface.co/\(model.repository)/resolve/\(snapshot.sha)/\(asset.rfilename)")!
-            let delegate = TransferProgress { [done] bytes in
-                progress(min(0.99, Double(done + bytes) / Double(total)))
+            progress(.downloading(received: done, total: total))
+            let (temp, result) = try await downloadAsset(from: url, model: model) { [done] bytes in
+                progress(.downloading(received: done + min(bytes, asset.size), total: total))
             }
-            let (temp, result) = try await session.download(from: url, delegate: delegate)
+            if done + asset.size == total { progress(.verifying) }
             defer { try? fm.removeItem(at: temp) }
             guard (result as? HTTPURLResponse)?.statusCode == 200,
                   result.url?.scheme == "https", try asset.matches(temp) else {
@@ -220,7 +242,7 @@ extension LocalModelManager {
         } else {
             try fm.moveItem(at: source, to: target)
         }
-        progress(1)
+        progress(.finished)
         return true
     }
 }

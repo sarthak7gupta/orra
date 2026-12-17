@@ -2,22 +2,55 @@ import AppKit
 import OrraCore
 import SwiftUI
 
+@MainActor
+private final class OrraAppDelegate: NSObject, NSApplicationDelegate {
+    var openWindow: OpenWindowAction?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let openWindow else { return true }
+        openWindow(id: "dashboard")
+        sender.activate()
+        return false
+    }
+}
+
 @main
 struct OrraApp: App {
+    @NSApplicationDelegateAdaptor(OrraAppDelegate.self) private var delegate
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
     @State private var controller = AppController()
 
     var body: some Scene {
+        Window("Orra Settings", id: "dashboard") {
+            DashboardView(controller: controller)
+                .frame(minWidth: 740, minHeight: 500)
+                .onAppear {
+                    // Keep the scene action available after the Settings window closes.
+                    delegate.openWindow = openWindow
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate()
+                }
+                .onDisappear {
+                    controller.permissionPanel.dismiss()
+                    NSApp.setActivationPolicy(.accessory)
+                }
+        }
+        .defaultSize(width: 820, height: 560)
+        .commands {
+            CommandGroup(after: .saveItem) {
+                Button("Close Settings") {
+                    dismissWindow(id: "dashboard")
+                }
+                .keyboardShortcut("w", modifiers: .command)
+            }
+        }
+
         MenuBarExtra {
             MenuBarContent(controller: controller)
         } label: {
             Image(systemName: controller.isRecording ? "waveform.circle.fill" : "waveform")
         }
-
-        Window("Orra", id: "dashboard") {
-            DashboardView(controller: controller)
-                .frame(minWidth: 740, minHeight: 500)
-        }
-        .defaultSize(width: 820, height: 560)
     }
 }
 
@@ -28,6 +61,10 @@ private struct MenuBarContent: View {
     var body: some View {
         Text("Orra — \(controller.statusText)")
             .font(.headline)
+
+        ForEach(controller.setupIssues, id: \.self) { issue in
+            Text(issue)
+        }
 
         if let error = controller.lastError {
             Text(error)
@@ -64,9 +101,9 @@ private struct MenuBarContent: View {
 
         Divider()
 
-        Button("Open Orra…") {
-            NSApp.activate(ignoringOtherApps: true)
+        Button("Open Settings") {
             openWindow(id: "dashboard")
+            NSApp.activate()
         }
         .keyboardShortcut(",", modifiers: .command)
 

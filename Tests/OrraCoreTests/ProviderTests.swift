@@ -435,3 +435,42 @@ extension ProviderTests {
         }
     }
 }
+
+extension ProviderTests {
+    @Test("Readiness requires all enabled models, deduplicates shared engines and ignores disabled autocomplete")
+    func readiness() throws {
+        var settings = OrraSettings()
+        #expect(settings.sttProvider == .appleSpeech && settings.sttModel == "on-device")
+        #expect(settings.llmProvider == .none && settings.llmModel.isEmpty)
+        #expect(settings.requiredModels.count == 1)
+        settings = OrraSettings(sttProvider: .parakeet, llmProvider: .managed)
+        let secrets = InMemorySecretStore(secrets: [:])
+        let probes = settings.requiredModels.keys
+        #expect(probes.count == 2)
+        #expect(probes.allSatisfy { $0.configurationIssue(available: [], secrets: secrets) != nil })
+        #expect(probes.allSatisfy { $0.configurationIssue(available: [.parakeet, .gemma], secrets: secrets) == nil })
+        settings.autocomplete = AutocompleteSettings(enabled: true, provider: .managed, model: ManagedModel.gemma.id)
+        #expect(settings.requiredModels.count == 2)
+        settings.autocomplete.model = "   "
+        #expect(settings.requiredModels.count == 3)
+        #expect(settings.requiredModels.keys.compactMap { $0.configurationIssue(available: [.parakeet, .gemma], secrets: secrets) }.count == 1)
+        settings.autocomplete.provider = .none
+        #expect(settings.requiredModels.keys.contains { $0.configurationIssue(available: [.parakeet, .gemma], secrets: secrets) != nil })
+        let cloud = ModelProbe.text(.groq, "selected", "")
+        #expect(cloud.needsConsent && cloud.configurationIssue(available: [], secrets: secrets) != nil)
+    }
+
+    @Test("A model file without the pinned runtime cannot pass the actual model check")
+    func missingRuntime() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = LocalModelManager(baseDirectory: root)
+        let model = ManagedModel.gemma
+        try FileManager.default.createDirectory(at: manager.location(model), withIntermediateDirectories: true)
+        try Data(repeating: 0, count: 1_100_000).write(to: manager.file(model.files[0], for: model))
+        #expect(manager.installed(model) && !manager.hasEngine(model))
+        await #expect(throws: OrraError.self) {
+            try await ModelProbe.text(.managed, model.id, "").run(secrets: InMemorySecretStore(secrets: [:]), manager: manager)
+        }
+    }
+}

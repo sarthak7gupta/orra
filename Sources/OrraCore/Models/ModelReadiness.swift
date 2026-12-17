@@ -1,0 +1,95 @@
+import Foundation
+
+/// The inputs that can change which model actually runs. Identical text models share a check.
+public enum ModelProbe: Hashable, Sendable {
+    case speech(STTProviderKind, String, String, String)
+    case text(LLMProviderKind, String, String)
+
+    public var needsConsent: Bool {
+        switch self {
+        case let .speech(provider, _, _, _): !provider.isLocal
+        case let .text(provider, _, _): provider != .managed && provider != .none
+        }
+    }
+
+    public var managed: ManagedModel? {
+        switch self {
+        case let .speech(.localWhisper, id, _, _): LocalWhisperModel(rawValue: id).map(ManagedModel.whisper)
+        case let .speech(.parakeet, id, _, _): id == ManagedModel.parakeet.id ? .parakeet : nil
+        case let .text(.managed, id, _): ManagedModel.text.first { $0.id == id }
+        default: nil
+        }
+    }
+
+    public func configurationIssue(available: Set<ManagedModel>, secrets: SecretStoring) -> String? {
+        let id: String
+        let needsInstall: Bool
+        let account: String?
+        switch self {
+        case .speech(.appleSpeech, _, _, _): return nil
+        case let .speech(provider, model, _, _):
+            id = model
+            needsInstall = provider.isLocal
+            account = provider.requiresAPIKey ? ProviderFactory.apiKeyAccount(forSTT: provider) : nil
+        case let .text(provider, model, _):
+            guard provider != .none else { return "Select a provider." }
+            id = model
+            needsInstall = provider == .managed
+            account = provider.requiresAPIKey ? ProviderFactory.apiKeyAccount(forLLM: provider) : nil
+        }
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Select a model." }
+        if needsInstall {
+            guard let managed else { return "Select a valid local model." }
+            if !available.contains(managed) { return "Install \(managed.title) and its engine in Local Models." }
+        }
+        if let account, (secrets.readSecret(forKey: account) ?? "").isEmpty { return "Add an API key." }
+        return nil
+    }
+
+    /// Use the production inference path with synthetic input only. Never use a microphone or user text.
+    public func run(secrets: SecretStoring, manager: LocalModelManager, session: URLSession = .shared) async throws {
+        try Task.checkCancellation()
+        switch self {
+        case let .speech(provider, model, endpoint, language):
+            let settings = OrraSettings(sttProvider: provider, sttModel: model, sttCustomBaseURL: endpoint)
+            let stt = try ProviderFactory.makeSTT(settings: settings, secrets: secrets, modelManager: manager, session: session)
+            let silence = AudioCaptureResult(samples: Array(repeating: 0, count: 16_000))
+            _ = try await stt.transcribe(audio: silence, language: language, hintPrompt: nil)
+        case let .text(provider, model, endpoint):
+            let settings = OrraSettings(llmProvider: provider, llmModel: model, llmCustomBaseURL: endpoint)
+            guard let llm = try ProviderFactory.makeLLM(settings: settings, secrets: secrets, session: session, modelManager: manager) else {
+                throw OrraError.localModelMissing(model)
+            }
+            let reply = try await llm.complete(prompt: PromptPair(system: "Answer in one word.", user: "Reply with OK."))
+            guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OrraError.decodingError("The model returned no text.")
+            }
+        }
+    }
+}
+
+extension OrraSettings {
+    public var requiredModels: [ModelProbe: String] {
+        var result: [ModelProbe: String] = [.speech(sttProvider, sttModel, sttCustomBaseURL, language): "Speech"]
+        if llmProvider != .none {
+            result[.text(llmProvider, llmModel, llmCustomBaseURL)] = "Cleanup and commands"
+        }
+        if autocomplete.enabled {
+            let check = ModelProbe.text(autocomplete.provider, autocomplete.model, autocomplete.customBaseURL)
+            result[check] = result[check] == nil ? "Autocomplete" : "Cleanup, commands and autocomplete"
+        }
+        return result
+    }
+}
+
+extension LocalModelManager {
+    /// A replaced model or engine invalidates the previous load test, even at the same path.
+    public func installationDates(_ model: ManagedModel) -> [Date]? {
+        guard installed(model), hasEngine(model) else { return nil }
+        let urls = model.files.map { file($0, for: model) } + [engineURL(model)]
+        return try? urls.map { url in
+            let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .attributeModificationDateKey])
+            return max(values.contentModificationDate ?? .distantPast, values.attributeModificationDate ?? .distantPast)
+        }
+    }
+}

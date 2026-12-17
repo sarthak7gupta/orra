@@ -22,7 +22,45 @@ public final class AppController {
 
     public var isRecording = false
     public var isProcessing = false
-    public var statusText = "Ready"
+    private var activity: String?
+    private var checkedModels = Set<ModelProbe>()
+    private var checkTask: Task<Void, Never>?
+    private var modelErrors: [ModelProbe: String] = [:]
+    private var currentChecks = Set<ModelProbe>()
+    private var canUseAppleSpeech = false
+    private var installations: [ManagedModel: [Date]] = [:]
+
+    var checkingModels: Bool { checkTask != nil }
+    var usesExternalModels: Bool { settings.requiredModels.keys.contains(where: \.needsConsent) }
+
+    var setupIssues: [String] {
+        var issues: [String] = []
+        for (probe, feature) in settings.requiredModels {
+            if let error = modelErrors[probe] {
+                issues.append("\(feature) — \(error)")
+            } else if !checkedModels.contains(probe) && !checkingModels {
+                issues.append("\(feature) — Test the selected model.")
+            }
+        }
+        issues.sort()
+        if microphoneStatus != .authorized { issues.append("Allow microphone access.") }
+        if !accessibilityGranted { issues.append("Allow Accessibility for text insertion.") }
+        if !inputMonitoringGranted { issues.append("Allow Input Monitoring for the global shortcut.") }
+        if inputMonitoringGranted && !hotkeyActive {
+            issues.append("The shortcut listener is inactive. Quit and reopen Orra.")
+        } else if settings.autocomplete.enabled && !activeKeyboardTap {
+            issues.append("Autocomplete requires an active keyboard listener.")
+        }
+        return issues
+    }
+
+    public var statusText: String {
+        if let activity { return activity }
+        if checkingModels { return "Checking models…" }
+        if !setupIssues.isEmpty { return "Setup required" }
+        return lastError == nil ? "Ready" : "Error"
+    }
+    private var activeKeyboardTap = false
     public var lastError: String?
     public var accessibilityGranted = false
     public var inputMonitoringGranted = false
@@ -30,7 +68,7 @@ public final class AppController {
     public var microphoneStatus: AVAuthorizationStatus = .notDetermined
     public var speechRecognitionStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     public var launchAtLoginEnabled = false
-    public var modelDownloadProgress: [ManagedModel: Double] = [:]
+    public var modelDownloadProgress: [ManagedModel: ModelInstallProgress] = [:]
     public var downloadedModels: Set<ManagedModel> = []
 
     private let store = SettingsStore()
@@ -42,6 +80,7 @@ public final class AppController {
     private let ducker = AudioDuckingController()
     private let processor = DictationProcessor()
     private let pill = FloatingPillController()
+    let permissionPanel = PermissionPanel()
     private let hotkeyMonitor = GlobalHotkeyMonitor()
     private let autocomplete: AutocompleteCoordinator
 
@@ -76,7 +115,7 @@ public final class AppController {
                 self.isRecording = false
                 self.hotkeyMonitor.syncIdle()
                 self.refreshDevices()
-                self.statusText = "Ready"
+                self.activity = nil
                 self.pill.show(state: .notice("Audio device changed — recording stopped"))
             }
         }
@@ -93,8 +132,8 @@ public final class AppController {
 
         installSystemObservers()
         refreshDevices()
-        refreshPermissions()
         refreshDownloadedModels()
+        refreshPermissions()
         launchAtLoginEnabled = LaunchAtLoginController.isEnabled
         startHotkeyMonitorIfPossible()
     }
@@ -151,6 +190,9 @@ public final class AppController {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.autocomplete.dismiss()
+                if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.systempreferences" {
+                    self?.permissionPanel.dismiss()
+                }
             }
         }
         observers = [sleepObs, resignObs, lockObs, activeObs, terminateObs, appSwitchObs]
@@ -173,6 +215,62 @@ public final class AppController {
         inputMonitoringGranted = GlobalHotkeyMonitor.hasInputMonitoringAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         speechRecognitionStatus = AppleSpeechSTTProvider.authorizationStatus()
+        checkModels()
+    }
+
+    /// Never send a test to an external provider without a click on Test Models.
+    func checkModels(manual: Bool = false, invalidate: Bool = false) {
+        let probes = Set(settings.requiredModels.keys)
+        let authorized = speechRecognitionStatus == .authorized
+        var latest: [ManagedModel: [Date]] = [:]
+        for model in probes.compactMap(\.managed) {
+            latest[model] = modelManager.installationDates(model)
+        }
+        guard manual || invalidate || probes != currentChecks || authorized != canUseAppleSpeech || latest != installations else { return }
+        checkedModels = checkedModels.filter { probe in
+            guard let model = probe.managed else { return true }
+            return latest[model] != nil && latest[model] == installations[model]
+        }
+        installations = latest
+        currentChecks = probes
+        canUseAppleSpeech = authorized
+        checkTask?.cancel()
+        checkTask = nil
+        if manual || invalidate {
+            checkedModels.removeAll()
+        } else {
+            checkedModels.formIntersection(probes)
+        }
+        modelErrors.removeAll()
+        let available = Set(latest.keys)
+        var pending: [ModelProbe] = []
+        for probe in probes {
+            if case .speech(.appleSpeech, _, _, let language) = probe, !authorized || !AppleSpeechSTTProvider.supportsOnDevice(language: language) {
+                modelErrors[probe] = authorized ? "On-device speech unavailable. Check the language in Styles." : "Allow Speech Recognition."
+            } else if let issue = probe.configurationIssue(available: available, secrets: keychain) {
+                modelErrors[probe] = issue
+            } else if !checkedModels.contains(probe), manual || !probe.needsConsent {
+                pending.append(probe)
+            }
+        }
+        checkedModels.subtract(modelErrors.keys)
+        guard !pending.isEmpty else { return }
+        checkTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if !Task.isCancelled { checkTask = nil } }
+            for probe in pending {
+                do {
+                    try Task.checkCancellation()
+                    try await probe.run(secrets: keychain, manager: modelManager)
+                    try Task.checkCancellation()
+                    checkedModels.insert(probe)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    modelErrors[probe] = error.localizedDescription
+                }
+            }
+            if manual && modelErrors.isEmpty { lastError = nil }
+        }
     }
 
     public func requestSpeechRecognitionAccess() {
@@ -196,12 +294,13 @@ public final class AppController {
 
     func refreshDownloadedModels() {
         downloadedModels = Set(ManagedModel.all.filter(modelManager.installed))
+        checkModels()
     }
 
     func installModel(_ model: ManagedModel) {
         guard modelTasks[model] == nil else { return }
         modelMessages[model] = nil
-        modelDownloadProgress[model] = 0
+        modelDownloadProgress[model] = .checking
         let manager = modelManager
         let token = UUID()
         downloadTokens[model] = token
@@ -214,7 +313,7 @@ public final class AppController {
                 refreshDownloadedModels()
             }
             do {
-                let changed = try await manager.install(model) { [weak self] value in
+                let changed = try await manager.installWithProgress(model) { [weak self] value in
                     Task { @MainActor in
                         guard let self, self.downloadTokens[model] == token else { return }
                         self.modelDownloadProgress[model] = value
@@ -293,11 +392,21 @@ public final class AppController {
 
     public func openSystemSettings(_ pane: SystemSettingsPane) {
         guard let url = URL(string: pane.rawValue) else { return }
-        NSWorkspace.shared.open(url)
+        permissionPanel.dismiss()
+        guard NSWorkspace.shared.open(url) else {
+            lastError = "Could not open System Settings."
+            return
+        }
+        switch pane {
+        case .accessibility: permissionPanel.show(title: "Accessibility")
+        case .inputMonitoring: permissionPanel.show(title: "Input Monitoring")
+        default: break
+        }
     }
 
     public func startHotkeyMonitorIfPossible() {
         hotkeyActive = hotkeyMonitor.start()
+        activeKeyboardTap = hotkeyMonitor.isActiveTap
     }
 
     public func setLaunchAtLogin(_ enabled: Bool) {
@@ -318,6 +427,7 @@ public final class AppController {
         if !settings.autocomplete.enabled {
             autocomplete.dismiss()
         }
+        checkModels()
         store.saveSettings(settings)
     }
 
@@ -331,6 +441,7 @@ public final class AppController {
         guard !account.isEmpty else { return false }
         do {
             try keychain.save(secret: value, forKey: account)
+            checkModels(invalidate: true)
             lastError = nil
             return true
         } catch {
@@ -362,7 +473,7 @@ public final class AppController {
         ducker.restore()
         isRecording = false
         hotkeyMonitor.syncIdle()
-        statusText = "Ready"
+        activity = nil
         pill.hide()
     }
 
@@ -387,7 +498,7 @@ public final class AppController {
                 return
             }
             pill.show(state: .listening(handsFree: true))
-            statusText = "Listening (Hands-Free)"
+            activity = "Listening (Hands-Free)"
         case .stopAndTranscribe:
             stopAndTranscribe()
         case .cancelRecording:
@@ -403,6 +514,7 @@ public final class AppController {
             return false
         }
 
+        checkModels()
         let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
         microphoneStatus = micStatus
         switch micStatus {
@@ -412,7 +524,7 @@ public final class AppController {
         case .denied, .restricted:
             let msg = "Microphone access denied — enable in System Settings."
             lastError = msg
-            statusText = "Mic denied"
+            activity = nil
             pill.show(state: .error(msg))
             return false
         case .authorized:
@@ -425,10 +537,14 @@ public final class AppController {
         if settings.sttProvider == .appleSpeech {
             let speechStatus = AppleSpeechSTTProvider.authorizationStatus()
             speechRecognitionStatus = speechStatus
+            if speechStatus == .notDetermined {
+                requestSpeechRecognitionAccess()
+                return false
+            }
             if speechStatus != .authorized {
-                let msg = "Enable Speech Recognition in Providers & Mic for Apple Speech."
+                let msg = "Enable Speech Recognition on Home for Apple Speech."
                 lastError = msg
-                statusText = "Speech denied"
+                activity = nil
                 pill.show(state: .error(msg))
                 return false
             }
@@ -445,13 +561,13 @@ public final class AppController {
             }
             isRecording = true
             lastError = nil
-            statusText = handsFree ? "Listening (Hands-Free)" : "Listening"
+            activity = handsFree ? "Listening (Hands-Free)" : "Listening"
             pill.show(state: .listening(handsFree: handsFree))
             return true
         } catch {
             ducker.restore()
             lastError = error.localizedDescription
-            statusText = "Mic error"
+            activity = nil
             pill.show(state: .error(error.localizedDescription))
             return false
         }
@@ -466,14 +582,14 @@ public final class AppController {
         do {
             captured = try recorder.stop()
         } catch {
-            statusText = "Ready"
+            activity = nil
             pill.hide()
             return
         }
 
         // Ignore accidental ultra-short clicks (< 0.15s).
         guard captured.durationSeconds >= 0.15 else {
-            statusText = "Ready"
+            activity = nil
             pill.hide()
             return
         }
@@ -511,7 +627,7 @@ public final class AppController {
         )
 
         isProcessing = true
-        statusText = "Transcribing…"
+        activity = "Transcribing…"
         pill.show(state: .transcribing)
 
         let keychain = self.keychain
@@ -553,10 +669,10 @@ public final class AppController {
                                   self.isProcessing else { return }
                             switch stage {
                             case .transcribing:
-                                self.statusText = "Transcribing…"
+                                self.activity = "Transcribing…"
                                 self.pill.show(state: .transcribing)
                             case .polishing:
-                                self.statusText = "Polishing…"
+                                self.activity = "Polishing…"
                                 self.pill.show(state: .polishing)
                             }
                         }
@@ -565,7 +681,7 @@ public final class AppController {
 
                 guard !Task.isCancelled, self.processingGeneration == activeGeneration else { return }
 
-                self.statusText = "Ready"
+                self.activity = nil
                 self.lastError = nil
 
                 guard !result.finalText.isEmpty || result.shouldPressEnter else {
@@ -602,12 +718,12 @@ public final class AppController {
                 self.store.saveHistory(self.history)
             } catch is CancellationError {
                 guard self.processingGeneration == activeGeneration else { return }
-                self.statusText = "Ready"
+                self.activity = nil
                 self.pill.hide()
             } catch {
                 guard !Task.isCancelled, self.processingGeneration == activeGeneration else { return }
                 self.lastError = error.localizedDescription
-                self.statusText = "Error"
+                self.activity = nil
                 self.pill.show(state: .error(error.localizedDescription))
             }
         }
@@ -634,6 +750,12 @@ public final class AppController {
         let typingMinutes = Double(totalWords) / 45.0
         let speakingMinutes = history.reduce(0.0) { $0 + $1.durationSeconds } / 60.0
         return max(0, Int((typingMinutes - speakingMinutes).rounded()))
+    }
+
+    func deleteHistoryEntry(id: UUID) -> Bool {
+        guard let remaining = store.deleteHistoryEntry(id: id, from: history) else { return false }
+        history = remaining
+        return true
     }
 
     public func clearHistory() {

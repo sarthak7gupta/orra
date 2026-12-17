@@ -53,23 +53,73 @@ struct LocalModelsTab: View {
     private func row(_ model: ManagedModel) -> some View {
         let installed = controller.downloadedModels.contains(model)
         let ready = controller.modelManager.hasEngine(model)
+        let settings = controller.settings
+        let speech = settings.sttProvider == (model == .parakeet ? .parakeet : .localWhisper)
+            && settings.sttModel == model.id
+        let cleanup = settings.llmProvider == .managed && settings.llmModel == model.id
+        let completion = settings.autocomplete.provider == .managed && settings.autocomplete.model == model.id
+        let selected = speech || cleanup || completion
         let busy = controller.modelDownloadProgress.keys.contains { $0.engine == model.engine }
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(model.title).fontWeight(.medium)
                 Spacer()
-                if installed && ready { Label("Installed", systemImage: "checkmark.circle").foregroundStyle(.green) }
+                if selected {
+                    Label("Selected", systemImage: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .fixedSize()
+                } else if installed && ready {
+                    Label("Installed", systemImage: "checkmark.circle").foregroundStyle(.green)
+                }
+            }
+            if cleanup || completion {
+                let roles = [cleanup ? "Cleanup & commands" : nil,
+                             completion ? (settings.autocomplete.enabled ? "Autocomplete" : "Autocomplete (off)") : nil]
+                Text(roles.compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if selected && !installed && controller.modelDownloadProgress[model] == nil {
+                Text("Install this model before use.").font(.caption).foregroundStyle(.orange)
             }
             HStack {
                 Link("Model card ↗", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
                 Spacer()
+                let alreadySelected = speech || (cleanup && completion)
+                Group {
+                    if ManagedModel.speech.contains(model) {
+                        Button("Use") {
+                            controller.settings.sttProvider = model == .parakeet ? .parakeet : .localWhisper
+                            controller.settings.sttModel = model.id
+                            controller.persistSettings()
+                        }
+                    } else {
+                        textModelMenu(model, cleanup: cleanup, completion: completion)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .fixedSize()
+                .disabled(!installed || !ready || alreadySelected || controller.modelDownloadProgress[model] != nil)
+                .help(!installed || !ready ? "Finish installing this model and its engine first." :
+                      alreadySelected ? "Already selected" : "Use this model")
                 if let progress = controller.modelDownloadProgress[model] {
-                    if progress == 0 { Text("Checking…") }
-                    else if progress >= 0.99 { Text("Verifying…") }
-                    ProgressView(value: progress).frame(width: 90)
+                    switch progress {
+                    case .checking:
+                        ProgressView().controlSize(.small)
+                        Text("Checking…")
+                    case let .downloading(received, total):
+                        let fraction = Double(received) / Double(total)
+                        Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                        ProgressView(value: fraction).frame(width: 90)
+                    case .verifying, .finished:
+                        ProgressView().controlSize(.small)
+                        Text("Verifying…")
+                    }
                     Button("Cancel") { controller.cancelInstall(model) }
                 } else {
-                    if installed && ready { selectionMenu(model) }
                     Button(installed ? (ready ? "Update" : "Install engine") : "Install") { controller.installModel(model) }
                         .disabled(busy)
                     if installed {
@@ -79,7 +129,10 @@ struct LocalModelsTab: View {
                 }
             }
             .controlSize(.small)
-            if !ready, let size = controller.modelManager.engineSize(model) {
+            if case let .downloading(received, total) = controller.modelDownloadProgress[model] {
+                Text("Downloading \(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            } else if !ready, let size = controller.modelManager.engineSize(model) {
                 Text("Includes an additional \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) for \(model.engine).")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -90,30 +143,21 @@ struct LocalModelsTab: View {
         .padding(.vertical, 4)
     }
 
-    @ViewBuilder private func selectionMenu(_ model: ManagedModel) -> some View {
-        if ManagedModel.speech.contains(model) {
-            let kind: STTProviderKind = model == .parakeet ? .parakeet : .localWhisper
-            let active = controller.settings.sttProvider == kind && controller.settings.sttModel == model.id
-            Button(active ? "Selected" : "Use for speech") {
-                controller.settings.sttProvider = kind
-                controller.settings.sttModel = model.id
+    private func textModelMenu(_ model: ManagedModel, cleanup: Bool, completion: Bool) -> some View {
+        Menu("Use") {
+            Button("Cleanup & commands") {
+                controller.settings.llmProvider = .managed
+                controller.settings.llmModel = model.id
                 controller.persistSettings()
-            }.disabled(active)
-        } else {
-            let cleanup = controller.settings.llmProvider == .managed && controller.settings.llmModel == model.id
-            let completion = controller.settings.autocomplete.provider == .managed && controller.settings.autocomplete.model == model.id
-            Menu("Use for…") {
-                Button(cleanup ? "✓ Cleanup & commands" : "Cleanup & commands") {
-                    controller.settings.llmProvider = .managed
-                    controller.settings.llmModel = model.id
-                    controller.persistSettings()
-                }
-                Button(completion ? "✓ Autocomplete" : "Autocomplete") {
-                    controller.settings.autocomplete.provider = .managed
-                    controller.settings.autocomplete.model = model.id
-                    controller.persistSettings()
-                }
-            }.fixedSize()
+            }
+            .disabled(cleanup)
+            Button("Autocomplete") {
+                controller.settings.autocomplete.provider = .managed
+                controller.settings.autocomplete.model = model.id
+                controller.persistSettings()
+            }
+            .disabled(completion)
         }
+        .fixedSize()
     }
 }

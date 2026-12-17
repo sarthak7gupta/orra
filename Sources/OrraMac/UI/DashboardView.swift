@@ -85,6 +85,26 @@ private struct HomeTab: View {
                     .buttonStyle(.borderedProminent)
                 }
 
+                let issues = controller.setupIssues
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack {
+                        Label(controller.statusText, systemImage: issues.isEmpty ? "info.circle" : "exclamationmark.triangle")
+                            .font(.headline)
+                        Spacer()
+                        Button("Test Models") { controller.checkModels(manual: true) }
+                            .disabled(controller.checkingModels || controller.isProcessing || controller.isRecording)
+                            .controlSize(.small)
+                    }
+                    if controller.usesExternalModels {
+                        Text("Test Models sends one second of silence or a short sample prompt to the selected providers. Usage charges may apply.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ForEach(issues, id: \.self) { issue in
+                        Text(issue).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
                 // Stats grid
                 HStack(spacing: 12) {
                     StatCard(title: "Words (7d)", value: "\(controller.wordsThisWeek)")
@@ -93,7 +113,6 @@ private struct HomeTab: View {
                     StatCard(title: "Dictations", value: "\(controller.history.count)")
                 }
 
-                // Permissions checklist (3 separate macOS permissions)
                 GroupBox("macOS Permissions") {
                     VStack(alignment: .leading, spacing: 10) {
                         PermissionRow(
@@ -103,6 +122,17 @@ private struct HomeTab: View {
                             actionTitle: controller.microphoneStatus == .denied ? "Open Settings" : "Grant"
                         ) {
                             controller.requestMicrophoneAccess()
+                        }
+                        if controller.settings.sttProvider == .appleSpeech {
+                            Divider()
+                            PermissionRow(
+                                title: "Speech Recognition",
+                                subtitle: "Transcribe on this Mac with Apple Speech",
+                                granted: controller.speechRecognitionStatus == .authorized,
+                                actionTitle: controller.speechRecognitionStatus == .notDetermined ? "Grant" : "Open Settings"
+                            ) {
+                                controller.requestSpeechRecognitionAccess()
+                            }
                         }
                         Divider()
                         PermissionRow(
@@ -117,10 +147,19 @@ private struct HomeTab: View {
                         PermissionRow(
                             title: "Input Monitoring",
                             subtitle: "Listen for global \(controller.settings.triggerKey.displayName) hotkey",
-                            granted: controller.inputMonitoringGranted && controller.hotkeyActive,
+                            granted: controller.inputMonitoringGranted,
                             actionTitle: "Open Settings"
                         ) {
                             controller.promptInputMonitoringAccess()
+                        }
+                        if !controller.hotkeyActive || !controller.accessibilityGranted || !controller.inputMonitoringGranted {
+                            Divider()
+                            Text("Already enabled? Remove the old Orra entry in System Settings and drag this copy back in. Then quit and reopen Orra.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Button("Recheck Permissions") {
+                                controller.refreshPermissions()
+                                controller.startHotkeyMonitorIfPossible()
+                            }.controlSize(.small)
                         }
                     }
                     .padding(6)
@@ -215,6 +254,9 @@ private struct HistoryTab: View {
     @Bindable var controller: AppController
     @State private var searchText = ""
 
+    @State private var pendingDeletion: HistoryEntry?
+    @State private var deletionFailed = false
+
     private var filtered: [HistoryEntry] {
         guard !searchText.isEmpty else { return controller.history }
         return controller.history.filter {
@@ -237,7 +279,9 @@ private struct HistoryTab: View {
 
             Divider()
 
-            if filtered.isEmpty {
+            if filtered.isEmpty && !controller.history.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else if filtered.isEmpty {
                 ContentUnavailableView(
                     "No Dictations Yet",
                     systemImage: "waveform",
@@ -264,6 +308,14 @@ private struct HistoryTab: View {
                             }
                             .buttonStyle(.borderless)
                             .help("Copy")
+                            Button(role: .destructive) {
+                                pendingDeletion = entry
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Delete history entry")
+                            .help("Delete this entry")
                         }
                         Text(entry.finalText)
                             .textSelection(.enabled)
@@ -271,6 +323,22 @@ private struct HistoryTab: View {
                     .padding(.vertical, 4)
                 }
             }
+        }
+        .confirmationDialog("Delete this history entry?",
+                            isPresented: Binding(get: { pendingDeletion != nil },
+                                                 set: { if !$0 { pendingDeletion = nil } }),
+                            titleVisibility: .visible, presenting: pendingDeletion) { entry in
+            Button("Delete Entry", role: .destructive) {
+                deletionFailed = !controller.deleteHistoryEntry(id: entry.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { entry in
+            Text(entry.finalText.prefix(100) + (entry.finalText.count > 100 ? "…" : ""))
+        }
+        .alert("Couldn’t delete this entry", isPresented: $deletionFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Orra couldn’t save the change. Your history is unchanged.")
         }
     }
 }
@@ -702,7 +770,7 @@ private struct ProvidersMicTab: View {
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         } else {
-                            Label("On-Device Ready", systemImage: "checkmark.circle.fill")
+                            Label("On-device speech available", systemImage: "checkmark.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.green)
                         }
@@ -718,9 +786,11 @@ private struct ProvidersMicTab: View {
                     Text("Install, update or remove Whisper models in Local Models.")
                         .font(.caption)
                 } else if controller.settings.sttProvider == .parakeet {
-                    Text(controller.downloadedModels.contains(.parakeet)
-                         ? "Parakeet TDT v3 · Automatic language detection"
-                         : "Install Parakeet in Local Models first.")
+                    if controller.downloadedModels.contains(.parakeet) {
+                        Text("Parakeet TDT v3 · Automatic language detection")
+                    } else {
+                        Text("Install Parakeet in Local Models first.").foregroundStyle(.orange)
+                    }
                 } else {
                     TextField("Model", text: $controller.settings.sttModel)
                         .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }

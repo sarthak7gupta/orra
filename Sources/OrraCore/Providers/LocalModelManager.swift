@@ -28,7 +28,7 @@ public final class LocalModelManager: @unchecked Sendable {
         _ = lock.withLock { changing.remove(model.engine) }
     }
 
-    private var activeDownloads: [LocalWhisperModel: ActiveDownload] = [:]
+    private var activeDownloads: [ManagedModel: ActiveDownload] = [:]
 
     public convenience init(baseDirectory: URL? = nil, session: URLSession = .shared) {
         self.init(baseDirectory: baseDirectory, session: session, catalog: EngineCatalog.load(app: Bundle.main.bundleURL))
@@ -90,9 +90,11 @@ public final class LocalModelManager: @unchecked Sendable {
 
         let (stagedURL, response) = try await downloadWithProgress(
             from: model.downloadURL,
-            model: model,
+            model: .whisper(model),
             downloadID: downloadID,
-            onProgress: onProgress
+            onProgress: { received, expected in
+                if expected > 0 { onProgress?(min(1, Double(received) / Double(expected))) }
+            }
         )
         defer { try? FileManager.default.removeItem(at: stagedURL) }
 
@@ -131,7 +133,7 @@ public final class LocalModelManager: @unchecked Sendable {
 
     public func cancelDownload(_ model: LocalWhisperModel) {
         lock.lock()
-        let active = activeDownloads.removeValue(forKey: model)
+        let active = activeDownloads.removeValue(forKey: .whisper(model))
         lock.unlock()
         active?.observation?.invalidate()
         active?.task.cancel()
@@ -149,11 +151,11 @@ public final class LocalModelManager: @unchecked Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    private func downloadWithProgress(
+    func downloadWithProgress(
         from url: URL,
-        model: LocalWhisperModel,
-        downloadID: UUID,
-        onProgress: (@Sendable (Double) -> Void)?
+        model: ManagedModel,
+        downloadID: UUID = UUID(),
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> (URL, URLResponse) {
         let stagedDir = self.modelsDirectory
 
@@ -176,7 +178,7 @@ public final class LocalModelManager: @unchecked Sendable {
                     }
 
                     // Stage beside destination so replaceItemAt/moveItem is same-volume atomic.
-                    let staged = stagedDir.appendingPathComponent(".\(model.rawValue).\(downloadID.uuidString).part")
+                    let staged = stagedDir.appendingPathComponent(".\(model.id).\(downloadID.uuidString).part")
                     do {
                         try FileManager.default.moveItem(at: tempURL, to: staged)
                         continuation.resume(returning: (staged, response))
@@ -185,11 +187,10 @@ public final class LocalModelManager: @unchecked Sendable {
                     }
                 }
 
-                // Retain KVO observation inside ActiveDownload until completion/cancellation!
-                let observation: NSKeyValueObservation? = onProgress.map { handler in
-                    task.progress.observe(\.fractionCompleted, options: [.new]) { progress, _ in
-                        handler(progress.fractionCompleted)
-                    }
+                // Count received bytes even when the CDN omits Content-Length.
+                let observation = task.observe(\.countOfBytesReceived, options: [.new]) { task, change in
+                    guard let received = change.newValue else { return }
+                    onProgress(received, task.countOfBytesExpectedToReceive)
                 }
 
                 lock.lock()
@@ -200,14 +201,14 @@ public final class LocalModelManager: @unchecked Sendable {
                 activeDownloads[model] = ActiveDownload(id: downloadID, task: task, observation: observation)
                 lock.unlock()
 
-                task.resume()
+                if Task.isCancelled { task.cancel() } else { task.resume() }
             }
         } onCancel: {
             self.cancelDownloadIfMatching(model: model, id: downloadID)
         }
     }
 
-    private func clearActiveDownload(model: LocalWhisperModel, matching id: UUID) {
+    private func clearActiveDownload(model: ManagedModel, matching id: UUID) {
         lock.lock()
         let active: ActiveDownload?
         if activeDownloads[model]?.id == id {
@@ -219,7 +220,7 @@ public final class LocalModelManager: @unchecked Sendable {
         active?.observation?.invalidate()
     }
 
-    private func cancelDownloadIfMatching(model: LocalWhisperModel, id: UUID) {
+    private func cancelDownloadIfMatching(model: ManagedModel, id: UUID) {
         lock.lock()
         let active: ActiveDownload?
         if activeDownloads[model]?.id == id {

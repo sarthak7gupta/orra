@@ -36,7 +36,7 @@ private extension TalkTriggerKey {
 public final class GlobalHotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var isActiveTap = false
+    private(set) var isActiveTap = false
     private var stateMachine = TalkGestureStateMachine()
     private var triggerKey: TalkTriggerKey = .fnGlobe
     private var isTriggerDown = false
@@ -93,11 +93,29 @@ public final class GlobalHotkeyMonitor {
         _ = stateMachine.reset()
     }
 
+    // macOS can return a non-nil port with keyboard events removed from the mask.
+    private func receivesKeyboardEvents(_ tap: CFMachPort) -> Bool {
+        guard CFMachPortIsValid(tap), CGEvent.tapIsEnabled(tap: tap) else { return false }
+        var count: UInt32 = 0
+        guard CGGetEventTapList(0, nil, &count) == .success, count > 0 else { return false }
+        var taps = Array(repeating: CGEventTapInformation(), count: Int(count))
+        guard CGGetEventTapList(count, &taps, &count) == .success else { return false }
+        let keyboard = CGEventMask(1) << CGEventType.flagsChanged.rawValue |
+                       CGEventMask(1) << CGEventType.keyDown.rawValue
+        return taps.contains {
+            $0.tappingProcess == getpid() && $0.enabled && $0.eventsOfInterest & keyboard == keyboard
+        }
+    }
+
     @discardableResult
     public func start() -> Bool {
+        guard Self.hasInputMonitoringAccess() || AXIsProcessTrusted() else {
+            stop()
+            return false
+        }
         // If we previously fell back to listenOnly and Accessibility is now granted, upgrade to defaultTap.
-        if eventTap != nil {
-            if !isActiveTap && AXIsProcessTrusted() {
+        if let eventTap {
+            if !receivesKeyboardEvents(eventTap) || (!isActiveTap && AXIsProcessTrusted()) {
                 stop()
             } else {
                 return true
@@ -154,6 +172,10 @@ public final class GlobalHotkeyMonitor {
 
         self.eventTap = tap
         self.runLoopSource = source
+        guard receivesKeyboardEvents(tap) else {
+            stop()
+            return false
+        }
         return true
     }
 

@@ -81,6 +81,14 @@ public final class SettingsStore: @unchecked Sendable {
         }
     }
 
+    /// Keep the caller's full history intact if the atomic write fails.
+    public func deleteHistoryEntry(id: UUID, from history: [HistoryEntry]) -> [HistoryEntry]? {
+        guard let index = history.firstIndex(where: { $0.id == id }) else { return history }
+        var remaining = history
+        remaining.remove(at: index)
+        return saveHistory(remaining) ? remaining : nil
+    }
+
     private func makeEncoder() -> JSONEncoder {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]

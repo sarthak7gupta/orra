@@ -11,6 +11,9 @@ Orra is a native Swift 6 / SwiftUI macOS menu-bar utility (no Electron or WebVie
 ## Features
 
 ### Voice & Dictation
+
+Orra opens Settings on launch. New installations use Apple Speech on device with local cleanup. Home shows **Ready** once permissions, the keyboard listener and all enabled models pass their checks. Local checks use synthetic silence or a short sample prompt. For external providers, choose **Test Models** to send those samples. Your provider may charge for these checks.
+
 - **Hold-to-Talk & Hands-Free (`CGEventTap`):** Zero-polling global hotkey (`Fn / Globe`, `Right Option`, or `Right Command`). Double-tap for hands-free lock, `Esc` to cancel, chord-safe (`Fn+Delete` never triggers recording), sleep/screen-lock safe.
 - **Non-Activating Floating Pill (`NSPanel`):** Live RMS waveform pill floating cleanly over full-screen apps and Spaces without stealing focus.
 - **Local-First Speech-to-Text (Stage 1):**
@@ -43,9 +46,9 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 
 | Job | Available downloads | How to select |
 | --- | --- | --- |
-| Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use for speech |
-| Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use for… → Cleanup & commands |
-| Tab suggestions | Any installed text model | Use for… → Autocomplete, then enable Autocomplete |
+| Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use |
+| Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use → Cleanup & commands |
+| Tab suggestions | Any installed text model | Use → Autocomplete, then enable Autocomplete |
 
 **Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
 
@@ -75,13 +78,13 @@ swift test
 open dist/Orra.app
 
 # Build signed release DMG (set SIGNING_IDENTITY & NOTARY_PROFILE for Developer ID + notarization)
-APP_VERSION=1.1.1 ./scripts/release-dmg.sh
+APP_VERSION=1.0.0 ./scripts/release-dmg.sh
 
 # Optional live smoke test after packaging. Downloads about 1.56 GB into temporary storage.
 ORRA_LIVE_MODELS=1 swift test --filter engineSmoke
 ```
 
-**Release assets** — Upload the three individual binaries from `dist/engines-1.1.1/` alongside the DMG to the GitHub release tagged `v1.1.1` in `sarthak7gupta/orra`. Substitute the same version throughout for future releases. Keep the filenames and signed bytes unchanged. Until publication, run `dist/Orra.app` directly for local tests. A standalone DMG installation requires the published assets to install new engines.
+**Release assets** — Upload the three individual binaries from `dist/engines-1.0.0/` alongside the DMG to the GitHub release tagged `v1.0.0` in `sarthak7gupta/orra`. Substitute the same version throughout for future releases. Keep the filenames and signed bytes unchanged. Until publication, run `dist/Orra.app` directly for local tests. A standalone DMG installation requires the published assets to install new engines.
 
 > **Developer tip:** Pass `SIGNING_IDENTITY="Your Local Dev Cert"` to `./scripts/build-app.sh` so macOS Accessibility & Input Monitoring permissions persist across local rebuilds.
 

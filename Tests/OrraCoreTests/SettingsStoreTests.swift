@@ -26,8 +26,8 @@ struct SettingsStoreTests {
         }
         """
         let decoded = try JSONDecoder().decode(OrraSettings.self, from: Data(partialJSON.utf8))
-        #expect(decoded.sttProvider == .groq)
-        #expect(decoded.llmProvider == .groq)
+        #expect(decoded.sttProvider == .appleSpeech)
+        #expect(decoded.llmProvider == .none)
         #expect(decoded.style == .email)
         #expect(decoded.appStyleRules.count == 1)
         #expect(decoded.appStyleRules[0].style == .clean)
@@ -63,5 +63,25 @@ struct SettingsStoreTests {
         let loadedHistory = store.loadHistory()
         #expect(loadedHistory.count == 500)
         #expect(loadedHistory.first?.finalText == "final 0")
+    }
+
+    @Test("Deleting a search result preserves duplicates and unrelated entries after reopening")
+    func deleteHistoryEntry() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SettingsStore(baseDirectory: dir)
+        let entries = ["same", "other", "same"].map {
+            HistoryEntry(rawText: $0, finalText: $0, style: .clean, durationSeconds: 1)
+        }
+        #expect(store.saveHistory(entries))
+        let selected = try #require(entries.filter { $0.finalText == "same" }.last)
+        let remaining = try #require(store.deleteHistoryEntry(id: selected.id, from: entries))
+        #expect(remaining.map(\.id) == [entries[0].id, entries[1].id])
+        let reopened = SettingsStore(baseDirectory: dir).loadHistory()
+        #expect(reopened.map(\.id) == remaining.map(\.id))
+        #expect(store.deleteHistoryEntry(id: selected.id, from: reopened) == reopened)
+        let invalid = SettingsStore(baseDirectory: dir.appendingPathComponent("history.json"))
+        #expect(invalid.deleteHistoryEntry(id: entries[0].id, from: reopened) == nil)
+        #expect(store.loadHistory() == reopened)
     }
 }

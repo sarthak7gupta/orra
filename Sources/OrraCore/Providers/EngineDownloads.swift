@@ -74,7 +74,7 @@ extension LocalModelManager {
         if source.isFileURL {
             try fm.copyItem(at: source, to: stage)
         } else {
-            let (temp, response) = try await session.download(from: source, delegate: TransferProgress(progress))
+            let (temp, response) = try await downloadAsset(from: source, model: model, report: progress)
             defer { try? fm.removeItem(at: temp) }
             guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
                 throw OrraError.networkError("Cannot download \(model.engine) from the Orra release.")

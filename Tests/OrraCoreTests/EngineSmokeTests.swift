@@ -23,6 +23,9 @@ func engineSmoke() async throws {
         let changed = try await manager.install(model) { _ in }
         #expect(changed && manager.installed(model))
         let helper = try manager.verifiedEngine(model)
+        let probe: ModelProbe = model == .gemma ? .text(.managed, model.id, "") :
+            .speech(model == .parakeet ? .parakeet : .localWhisper, model.id, "", "en")
+        try await probe.run(secrets: KeychainStore(), manager: manager)
         let repeated = try await manager.install(model) { _ in }
         #expect(!repeated)
         if model == .gemma {
@@ -42,4 +45,32 @@ func engineSmoke() async throws {
         try manager.remove(model)
         #expect(!manager.installed(model) && !manager.hasEngine(model))
     }
+}
+
+@Test("Download reports intermediate bytes before verification",
+      .enabled(if: ProcessInfo.processInfo.environment["ORRA_LIVE_PROGRESS"] == "1"))
+func downloadProgressSmoke() async throws {
+    final class Events: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [ModelInstallProgress] = []
+        func record(_ state: ModelInstallProgress) { lock.withLock { values.append(state) } }
+        var snapshot: [ModelInstallProgress] { lock.withLock { values } }
+    }
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let app = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("dist/Orra.app")
+    let catalog = try #require(EngineCatalog.load(app: app))
+    let manager = LocalModelManager(baseDirectory: base, session: .shared, catalog: catalog)
+    let events = Events()
+    _ = try await manager.installWithProgress(.whisper(.tinyEn)) { events.record($0) }
+    let states = events.snapshot
+    #expect(states.first == .checking)
+    #expect(states.suffix(2) == [.verifying, .finished])
+    let counts = states.compactMap { state -> Int64? in
+        guard case let .downloading(bytes, total) = state, bytes > 0, bytes < total else { return nil }
+        return bytes
+    }
+    #expect(counts == counts.sorted())
+    #expect(Set(counts).count > 2)
+    print("Intermediate byte updates:", counts.count)
 }
