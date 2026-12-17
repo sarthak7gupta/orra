@@ -71,7 +71,7 @@ public final class AppController {
         }
         recorder.onDeviceConfigurationChanged = { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.isRecording else { return }
                 self.ducker.restore()
                 self.isRecording = false
                 self.hotkeyMonitor.syncIdle()
@@ -132,6 +132,7 @@ public final class AppController {
             Task { @MainActor in
                 self?.refreshPermissions()
                 self?.refreshWhisperCLIAvailability()
+                self?.launchAtLoginEnabled = LaunchAtLoginController.isEnabled
                 self?.startHotkeyMonitorIfPossible()
             }
         }

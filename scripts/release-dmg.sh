@@ -6,7 +6,12 @@ APP_VERSION="${APP_VERSION:-1.0.0}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 
-# 1. Build release Orra.app
+if [ -n "$NOTARY_PROFILE" ] && [ "$SIGNING_IDENTITY" = "-" ]; then
+    echo "Error: NOTARY_PROFILE requires a valid Developer ID SIGNING_IDENTITY (cannot notarize ad-hoc builds)." >&2
+    exit 1
+fi
+
+# 1. Build universal release Orra.app
 SIGNING_IDENTITY="$SIGNING_IDENTITY" APP_VERSION="$APP_VERSION" \
     "$ROOT_DIR/scripts/build-app.sh" release
 

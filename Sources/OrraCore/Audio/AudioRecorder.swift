@@ -291,10 +291,26 @@ public final class AudioRecorder: @unchecked Sendable {
             object: engine,
             queue: nil
         ) { [weak self] _ in
-            // Audio hardware changed mid-recording (e.g. Bluetooth/USB mic plugged or unplugged).
-            // Cancel cleanly so we never hang on a dead audio graph.
-            self?.cancel()
-            changeCallback?()
+            guard let recorder = self else { return }
+            // Apple warns against tearing down AVAudioEngine synchronously inside this callback.
+            // Dispatch asynchronously off CoreAudio's internal queue and verify generation & running state.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let shouldCancel: Bool = {
+                    recorder.lock.lock()
+                    defer { recorder.lock.unlock() }
+                    guard recorder.isRecordingFlag && recorder.generation == activeGeneration else {
+                        return false
+                    }
+                    // Only abort if the engine actually stopped running (ignore benign output-route changes).
+                    if let active = recorder.engine, active.isRunning {
+                        return false
+                    }
+                    return true
+                }()
+                guard shouldCancel else { return }
+                recorder.cancel()
+                changeCallback?()
+            }
         }
 
         lock.lock()

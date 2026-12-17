@@ -88,7 +88,7 @@ orra/
 │       ├── Overlay/                    # FloatingPillController (non-activating NSPanel)
 │       └── UI/                         # MenuBarExtra & SwiftUI Dashboard
 ├── Tests/OrraCoreTests/                # 41+ Swift Testing unit tests across 7 suites
-├── build/entitlements.mac.plist        # Hardened Runtime entitlements
+├── Packaging/entitlements.mac.plist    # Hardened Runtime entitlements
 └── scripts/                            # build-app.sh & release-dmg.sh
 ```
 

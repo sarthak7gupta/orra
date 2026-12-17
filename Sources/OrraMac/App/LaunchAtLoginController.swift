@@ -10,11 +10,19 @@ public enum LaunchAtLoginController {
 
     public static func setEnabled(_ enabled: Bool) throws {
         if enabled {
-            if SMAppService.mainApp.status != .enabled {
+            switch SMAppService.mainApp.status {
+            case .enabled:
+                return
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
                 try SMAppService.mainApp.register()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
             }
         } else {
-            if SMAppService.mainApp.status == .enabled {
+            if SMAppService.mainApp.status == .enabled || SMAppService.mainApp.status == .requiresApproval {
                 try SMAppService.mainApp.unregister()
             }
         }

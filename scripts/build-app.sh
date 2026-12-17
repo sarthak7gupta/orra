@@ -6,11 +6,21 @@ APP_DIR="$ROOT_DIR/dist/Orra.app"
 BUILD_CONFIG="${1:-debug}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 APP_VERSION="${APP_VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
+UNIVERSAL="${UNIVERSAL:-}"
 
 cd "$ROOT_DIR"
-swift build -c "$BUILD_CONFIG"
 
-BIN_PATH="$ROOT_DIR/.build/$BUILD_CONFIG/OrraMac"
+if [ "$BUILD_CONFIG" = "release" ] && [ "${UNIVERSAL:-1}" = "1" ]; then
+    swift build -c release --arch arm64 --arch x86_64
+    BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+    BIN_PATH="$BIN_DIR/OrraMac"
+else
+    swift build -c "$BUILD_CONFIG"
+    BIN_DIR="$(swift build -c "$BUILD_CONFIG" --show-bin-path)"
+    BIN_PATH="$BIN_DIR/OrraMac"
+fi
+
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
@@ -36,7 +46,7 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -53,9 +63,9 @@ if [ "$SIGNING_IDENTITY" = "-" ]; then
     codesign --force --deep --sign - "$APP_DIR"
 else
     codesign --force --deep --options runtime \
-        --entitlements "$ROOT_DIR/build/entitlements.mac.plist" \
+        --entitlements "$ROOT_DIR/Packaging/entitlements.mac.plist" \
         --sign "$SIGNING_IDENTITY" \
         --timestamp "$APP_DIR"
 fi
 
-echo "Built $APP_DIR (version $APP_VERSION, sign=$SIGNING_IDENTITY)"
+echo "Built $APP_DIR (version $APP_VERSION, sign=$SIGNING_IDENTITY, archs=$(lipo -archs "$APP_DIR/Contents/MacOS/Orra"))"
