@@ -160,10 +160,17 @@ private struct HomeTab: View {
                             Divider()
                             Text("Already enabled? Remove the old Orra entry in System Settings and drag this copy back in. Then quit and reopen Orra.")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Button("Recheck Permissions") {
-                                controller.refreshPermissions()
-                                controller.startHotkeyMonitorIfPossible()
-                            }.controlSize(.small)
+                            HStack(spacing: 8) {
+                                Button("Recheck Permissions") {
+                                    controller.refreshPermissions()
+                                    controller.startHotkeyMonitorIfPossible()
+                                }
+                                .controlSize(.small)
+                                Button("Relaunch Orra") {
+                                    controller.relaunchApp()
+                                }
+                                .controlSize(.small)
+                            }
                         }
                     }
                     .padding(6)

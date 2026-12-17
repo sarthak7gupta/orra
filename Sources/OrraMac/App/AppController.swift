@@ -252,6 +252,18 @@ public final class AppController {
         }
     }
 
+    public func relaunchApp() {
+        let bundlePath = Bundle.main.bundlePath
+        guard bundlePath.hasSuffix(".app") else { return }
+        ducker.restore()
+        autocorrect.flushIfNeeded()
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 0.4; /usr/bin/open -n \"$1\"", "_", bundlePath]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
+
     public func refreshPermissions() {
         accessibilityGranted = AccessibilityBridge.isTrusted(prompt: false)
         inputMonitoringGranted = GlobalHotkeyMonitor.hasInputMonitoringAccess()
