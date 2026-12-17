@@ -145,4 +145,24 @@ struct TextPipelineTests {
             )
         }
     }
+
+    @Test("Spoken number normalization converts counts, times, decimals, and compounds while preserving idiomatic one")
+    func spokenNumberNormalization() {
+        #expect(
+            TextPipeline.normalizeSpokenNumbers("Send the build to fifteen users before Friday at two thirty PM and wait three point five seconds.")
+            == "Send the build to 15 users before Friday at 2:30 PM and wait 3.5 seconds."
+        )
+        #expect(
+            TextPipeline.normalizeSpokenNumbers("Set TTL to three hundred twenty five seconds for one hundred workspaces.")
+            == "Set TTL to 325 seconds for 100 workspaces."
+        )
+        #expect(
+            TextPipeline.normalizeSpokenNumbers("No one knows which one of the two options is better.")
+            == "No one knows which one of the 2 options is better."
+        )
+        #expect(
+            TextPipeline.normalizeSpokenNumbers("Testing one two three.")
+            == "Testing 1 2 3."
+        )
+    }
 }

@@ -615,6 +615,7 @@ public struct DictationProcessor: Sendable {
             processed = try await llm.complete(prompt: prompt)
         }
 
+        processed = TextPipeline.normalizeSpokenNumbers(processed)
         processed = TextPipeline.applyDictionary(processed, entries: settings.dictionary)
         processed = TextPipeline.applySnippets(processed, snippets: settings.snippets)
 

@@ -106,6 +106,22 @@ private struct HomeTab: View {
                     ForEach(issues, id: \.self) { issue in
                         Text(issue).font(.callout).foregroundStyle(.secondary)
                     }
+                    if issues.isEmpty, let latest = controller.history.first {
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("Latest: \(latest.finalText)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(latest.finalText, forType: .string)
+                            }
+                            .controlSize(.mini)
+                        }
+                        .padding(.top, 2)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
