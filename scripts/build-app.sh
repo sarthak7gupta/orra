@@ -25,6 +25,9 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_DIR/Contents/MacOS/Orra"
+if [ -f "$ROOT_DIR/Packaging/AppIcon.icns" ]; then
+    cp "$ROOT_DIR/Packaging/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,6 +38,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>Orra</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>app.orra.mac</string>
     <key>CFBundleInfoDictionaryVersion</key>
