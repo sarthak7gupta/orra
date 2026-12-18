@@ -332,26 +332,26 @@ public enum AccessibilityBridge {
     }
 
     /// Reads the exact caret bounding box in screen (AX top-left) coordinates.
-    /// Tries standard Cocoa `AXBoundsForRange` first, then Chromium/Electron/WebKit `AXSelectedTextMarkerRange`
-    /// + `AXBoundsForTextMarkerRange` so inline ghost text lands right at the cursor in web/Electron apps.
+    /// Tries standard Cocoa `AXBoundsForRange` first (1-char and 0-len ranges), then Chromium/Electron/WebKit
+    /// `AXSelectedTextMarkerRange` + `AXBoundsForTextMarkerRange` (walking up to `AXWebArea` and falling back
+    /// to a 1-character preceding marker range when collapsed markers return zero height).
     private static func readCaretRect(from element: AXUIElement, caretLocation: Int?) -> CGRect? {
         if let caretLoc = caretLocation {
-            var caretRange = CFRange(location: max(0, caretLoc - 1), length: 1)
-            if let caretRangeAX = AXValueCreate(.cfRange, &caretRange) {
-                var boundsRef: CFTypeRef?
-                if AXUIElementCopyParameterizedAttributeValue(
-                    element,
-                    kAXBoundsForRangeParameterizedAttribute as CFString,
-                    caretRangeAX,
-                    &boundsRef
-                ) == .success,
-                   let boundsRef,
-                   CFGetTypeID(boundsRef) == AXValueGetTypeID() {
-                    var rect = CGRect.zero
-                    let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
-                    if AXValueGetValue(boundsVal, .cgRect, &rect),
-                       rect.height > 2, rect.height < 120,
-                       rect.origin.x.isFinite, rect.origin.y.isFinite {
+            let candidates: [CFRange] = [
+                CFRange(location: max(0, caretLoc - 1), length: 1),
+                CFRange(location: caretLoc, length: 0)
+            ]
+            for candidate in candidates {
+                var range = candidate
+                if let rangeAX = AXValueCreate(.cfRange, &range) {
+                    var boundsRef: CFTypeRef?
+                    if AXUIElementCopyParameterizedAttributeValue(
+                        element,
+                        kAXBoundsForRangeParameterizedAttribute as CFString,
+                        rangeAX,
+                        &boundsRef
+                    ) == .success,
+                       let rect = extractValidCaretRect(from: boundsRef) {
                         return rect
                     }
                 }
@@ -359,32 +359,117 @@ public enum AccessibilityBridge {
         }
 
         // Chromium / Electron / WebKit AXTextMarker caret bounds.
+        // Walk up through ancestors (up to AXWebArea) because Electron/Lexical/ProseMirror often expose
+        // AXSelectedTextMarkerRange and AXBoundsForTextMarkerRange on the AXWebArea rather than the leaf node.
+        var current: AXUIElement? = element
+        for _ in 0..<8 {
+            guard let node = current else { break }
+            if let rect = readTextMarkerCaretRect(from: node) {
+                return rect
+            }
+            var roleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef) == .success,
+               let role = roleRef as? String,
+               role == "AXWebArea" || role == (kAXWindowRole as String) {
+                break
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parentRef,
+                  CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+                break
+            }
+            let parent = unsafeDowncast(parentRef, to: AXUIElement.self)
+            AXUIElementSetMessagingTimeout(parent, axTimeoutSeconds)
+            current = parent
+        }
+        return nil
+    }
+
+    private static func readTextMarkerCaretRect(from element: AXUIElement) -> CGRect? {
         var markerRangeRef: CFTypeRef?
-        if AXUIElementCopyAttributeValue(
+        guard AXUIElementCopyAttributeValue(
             element,
             "AXSelectedTextMarkerRange" as CFString,
             &markerRangeRef
         ) == .success,
-           let markerRangeRef {
-            var boundsRef: CFTypeRef?
-            if AXUIElementCopyParameterizedAttributeValue(
-                element,
-                "AXBoundsForTextMarkerRange" as CFString,
-                markerRangeRef,
-                &boundsRef
-            ) == .success,
-               let boundsRef,
-               CFGetTypeID(boundsRef) == AXValueGetTypeID() {
-                var rect = CGRect.zero
-                let boundsVal = unsafeDowncast(boundsRef, to: AXValue.self)
-                if AXValueGetValue(boundsVal, .cgRect, &rect),
-                   rect.height > 2, rect.height < 120,
-                   rect.origin.x.isFinite, rect.origin.y.isFinite {
-                    return rect
-                }
-            }
+              let markerRangeRef else {
+            return nil
         }
+
+        // 1. Direct bounds on the selected marker range.
+        var boundsRef: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXBoundsForTextMarkerRange" as CFString,
+            markerRangeRef,
+            &boundsRef
+        ) == .success,
+           let rect = extractValidCaretRect(from: boundsRef) {
+            return rect
+        }
+
+        // 2. Collapsed marker ranges in Chromium/Electron often return zero height; step 1 character back
+        // to measure the bounding box of the character immediately before the caret.
+        var endMarkerRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXEndTextMarkerForTextMarkerRange" as CFString,
+            markerRangeRef,
+            &endMarkerRef
+        ) == .success,
+              let endMarkerRef else {
+            return nil
+        }
+
+        var prevMarkerRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXPreviousTextMarkerForTextMarker" as CFString,
+            endMarkerRef,
+            &prevMarkerRef
+        ) == .success,
+              let prevMarkerRef else {
+            return nil
+        }
+
+        let pair: CFArray = [prevMarkerRef, endMarkerRef] as CFArray
+        var charRangeRef: CFTypeRef?
+        guard AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXTextMarkerRangeForUnorderedTextMarkers" as CFString,
+            pair,
+            &charRangeRef
+        ) == .success,
+              let charRangeRef else {
+            return nil
+        }
+
+        var charBoundsRef: CFTypeRef?
+        if AXUIElementCopyParameterizedAttributeValue(
+            element,
+            "AXBoundsForTextMarkerRange" as CFString,
+            charRangeRef,
+            &charBoundsRef
+        ) == .success,
+           let rect = extractValidCaretRect(from: charBoundsRef) {
+            return rect
+        }
+
         return nil
+    }
+
+    private static func extractValidCaretRect(from value: CFTypeRef?) -> CGRect? {
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var rect = CGRect.zero
+        let axVal = unsafeDowncast(value, to: AXValue.self)
+        guard AXValueGetValue(axVal, .cgRect, &rect),
+              rect.height > 2, rect.height < 120,
+              rect.origin.x.isFinite, rect.origin.y.isFinite,
+              (rect.origin.x != 0 || rect.origin.y != 0) else {
+            return nil
+        }
+        return rect
     }
 
     /// Fail-closed insertion specifically for Tab autocomplete:
