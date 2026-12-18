@@ -253,8 +253,10 @@ public enum AutocompleteEngine {
         prefix: String,
         suffix: String,
         appName: String?,
+        windowTitle: String? = nil,
         style: DictationStyle,
-        predictionLength: AutocompletePredictionLength = .medium
+        predictionLength: AutocompletePredictionLength = .medium,
+        forceCompleteTrailingWord: Bool = false
     ) -> PromptPair {
         let system = [
             "You are Orra Autocomplete, a fast inline writing completion engine.",
@@ -269,18 +271,23 @@ public enum AutocompleteEngine {
 
         struct AutocompletePayload: Encodable {
             let target_app: String?
+            let window_title: String?
             let style: String
+            let force_complete_word: Bool
             let prefix: String
             let suffix: String
         }
 
         let cleanApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         let boundedPrefix = prefix.count > 500 ? String(prefix.suffix(500)) : prefix
         let boundedSuffix = suffix.count > 200 ? String(suffix.prefix(200)) : suffix
 
         let payload = AutocompletePayload(
             target_app: (cleanApp?.isEmpty == false) ? cleanApp : nil,
+            window_title: (cleanTitle?.isEmpty == false) ? String(cleanTitle!.prefix(120)) : nil,
             style: style.rawValue,
+            force_complete_word: forceCompleteTrailingWord,
             prefix: boundedPrefix,
             suffix: boundedSuffix
         )

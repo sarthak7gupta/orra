@@ -37,8 +37,17 @@ struct ManagedEngine: STTProvider, LLMProvider {
            let data = prompt.user.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let prefix = json["prefix"] as? String {
-            let style = (json["style"] as? String) ?? "clean"
-            return try await completeBaseInline(prefix: prefix, style: style, maxOut: prompt.maxTokens ?? 48, modelPath: modelPath)
+            let appName = json["target_app"] as? String
+            let windowTitle = json["window_title"] as? String
+            let forceCompleteWord = (json["force_complete_word"] as? Bool) ?? false
+            return try await completeBaseInline(
+                prefix: prefix,
+                appName: appName,
+                windowTitle: windowTitle,
+                forceCompleteWord: forceCompleteWord,
+                maxOut: prompt.maxTokens ?? 48,
+                modelPath: modelPath
+            )
         }
 
         // Small local 1B instruct models produce far more coherent inline completions from plain-text
@@ -82,21 +91,27 @@ struct ManagedEngine: STTProvider, LLMProvider {
         return text
     }
 
-    private func completeBaseInline(prefix: String, style: String, maxOut: Int, modelPath: String) async throws -> String {
-        let trimmedPrefix = String(prefix.suffix(360))
+    private func completeBaseInline(
+        prefix: String,
+        appName: String?,
+        windowTitle: String?,
+        forceCompleteWord: Bool,
+        maxOut: Int,
+        modelPath: String
+    ) async throws -> String {
+        let trimmedPrefix = String(prefix.suffix(420))
         let prefixIsASCII = trimmedPrefix.unicodeScalars.allSatisfy { $0.value < 0x0250 }
 
-        // KV-cached app-aware conversational framing (scored 97.9/100 on autocomplete evals,
-        // eliminating base-model web/forum/year drift while keeping warm latency low).
-        let header: String = switch style {
-        case "email":
-            "Email reply:\nHi, thanks for the quick note. I will follow up shortly.\n\nEmail:\n"
-        case "chat":
-            "Slack message:\nHey, sounds good! I'll take a look and get back to you.\n\nSlack message:\n"
-        case "notes":
-            "Work notes:\n- Review the latest draft and share feedback.\n\nNote:\n"
-        default:
-            "Message:\nHey, just checking in on the update. Let me know what you think.\n\nMessage:\n"
+        // Real app + window grounding (NO fake example message that poisons the user's topic!).
+        let cleanApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanWin = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let header: String
+        if let cleanApp, !cleanApp.isEmpty, let cleanWin, !cleanWin.isEmpty {
+            header = "Context: \(cleanApp) (\(cleanWin))\nDraft:\n"
+        } else if let cleanApp, !cleanApp.isEmpty {
+            header = "Context: \(cleanApp)\nDraft:\n"
+        } else {
+            header = "Draft:\n"
         }
 
         // Trailing-space BPE healing: Qwen/Llama BPE tokens start with leading spaces (" review"),
@@ -114,7 +129,12 @@ struct ManagedEngine: STTProvider, LLMProvider {
             let escaped = gPrefix
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "\"", with: "\\\"")
-            grammar = #"root ::= ""# + escaped + #"" [A-Za-z ,.!?'-]*"#
+            if forceCompleteWord {
+                // Force at least one letter so incomplete words (e.g. "sugge", "wa") always finish!
+                grammar = #"root ::= ""# + escaped + #"" [A-Za-z]+ [A-Za-z0-9 ,.!?:;'()-]*"#
+            } else {
+                grammar = #"root ::= ""# + escaped + #"" [A-Za-z0-9 ,.!?:;'()-]*"#
+            }
             stripPrefix = gPrefix
         } else {
             let full = header + trimmedPrefix
@@ -122,8 +142,8 @@ struct ManagedEngine: STTProvider, LLMProvider {
             basePrompt = hadSpace ? String(full.dropLast(1)) : full
             if prefixIsASCII {
                 grammar = hadSpace
-                    ? #"root ::= " " [A-Za-z][A-Za-z ,.!?'-]*"#
-                    : #"root ::= [A-Za-z ,.!?'-]*"#
+                    ? #"root ::= " " [A-Za-z0-9][A-Za-z0-9 ,.!?:;'()-]*"#
+                    : #"root ::= [A-Za-z0-9 ,.!?:;'()-]*"#
             } else {
                 grammar = #"root ::= [^\n\r<]*"#
             }

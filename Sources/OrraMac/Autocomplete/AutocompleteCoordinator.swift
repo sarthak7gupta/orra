@@ -292,12 +292,24 @@ public final class AutocompleteCoordinator {
             guard let self, !Task.isCancelled, self.generation == activeGen else { return }
             guard let (cursorCtx, llm) = fetched else { return }
 
+            // Determine if the user is mid-word (trailing token isn't a valid complete word) so
+            // base-model GBNF forces finishing that word before inserting a space.
+            let forceCompleteWord: Bool
+            if let (_, partial) = AutocompleteEngine.splitTrailingPartialWord(cursorCtx.prefix) {
+                let misspelled = NSSpellChecker.shared.checkSpelling(of: partial, startingAt: 0)
+                forceCompleteWord = misspelled.location != NSNotFound
+            } else {
+                forceCompleteWord = false
+            }
+
             let prompt = AutocompleteEngine.buildPrompt(
                 prefix: cursorCtx.prefix,
                 suffix: cursorCtx.suffix,
                 appName: target.appName,
+                windowTitle: cursorCtx.windowTitle,
                 style: effectiveStyle,
-                predictionLength: autoSettings.predictionLength
+                predictionLength: autoSettings.predictionLength,
+                forceCompleteTrailingWord: forceCompleteWord
             )
 
             do {

@@ -34,6 +34,7 @@ public struct TextFieldCursorContext: Sendable {
     public let caretLocation: Int
     public let caretRectAX: CGRect?
     public let fieldRectAX: CGRect?
+    public let windowTitle: String?
     public let elementBox: AXElementBox
 
     public init(
@@ -42,6 +43,7 @@ public struct TextFieldCursorContext: Sendable {
         caretLocation: Int,
         caretRectAX: CGRect?,
         fieldRectAX: CGRect?,
+        windowTitle: String? = nil,
         elementBox: AXElementBox
     ) {
         self.prefix = prefix
@@ -49,6 +51,7 @@ public struct TextFieldCursorContext: Sendable {
         self.caretLocation = caretLocation
         self.caretRectAX = caretRectAX
         self.fieldRectAX = fieldRectAX
+        self.windowTitle = windowTitle
         self.elementBox = elementBox
     }
 }
@@ -276,6 +279,8 @@ public enum AccessibilityBridge {
             }
         }
 
+        let windowTitle = readFocusedWindowTitle(for: pid)
+
         var rangeRef: CFTypeRef?
         let hasRange = AXUIElementCopyAttributeValue(
             element,
@@ -309,13 +314,30 @@ public enum AccessibilityBridge {
                         caretLocation: caretLoc,
                         caretRectAX: caretRect,
                         fieldRectAX: fieldRect,
+                        windowTitle: windowTitle,
                         elementBox: AXElementBox(element)
                     )
                 }
             }
         }
 
-        // Fallback for Electron / WhatsApp / Chromium web fields where kAXSelectedTextRangeAttribute is unsupported.
+        // Chromium / Electron / WebKit fallback: try reading real text before the caret via AXTextMarker
+        // before falling back to the local typedBuffer so edits to existing paragraphs have full context.
+        if let markerPrefix = readTextMarkerPrefix(from: element, maxPrefix: maxPrefix),
+           !markerPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let markerCaretRect = readCaretRect(from: element, caretLocation: nil)
+            return TextFieldCursorContext(
+                prefix: markerPrefix,
+                suffix: "",
+                caretLocation: -1,
+                caretRectAX: markerCaretRect,
+                fieldRectAX: fieldRect,
+                windowTitle: windowTitle,
+                elementBox: AXElementBox(element)
+            )
+        }
+
+        // Final fallback for custom Electron/web fields where neither AXSelectedTextRange nor AXTextMarker yields text.
         if let fb = fallbackPrefix, !fb.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let bounded = fb.count > maxPrefix ? String(fb.suffix(maxPrefix)) : fb
             let markerCaretRect = readCaretRect(from: element, caretLocation: nil)
@@ -325,8 +347,105 @@ public enum AccessibilityBridge {
                 caretLocation: -1,
                 caretRectAX: markerCaretRect,
                 fieldRectAX: fieldRect,
+                windowTitle: windowTitle,
                 elementBox: AXElementBox(element)
             )
+        }
+        return nil
+    }
+
+    private static func readFocusedWindowTitle(for pid: pid_t) -> String? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, axTimeoutSeconds)
+        var windowRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &windowRef) == .success,
+              let windowRef,
+              CFGetTypeID(windowRef) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        let window = unsafeDowncast(windowRef, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(window, axTimeoutSeconds)
+        var titleRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef) == .success,
+              let title = titleRef as? String else {
+            return nil
+        }
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : String(clean.prefix(120))
+    }
+
+    /// Reads bounded text immediately preceding the collapsed caret in Chromium / Electron / WebKit editors
+    /// via `AXSelectedTextMarkerRange` + `AXStartTextMarker` + `AXStringForTextMarkerRange`.
+    private static func readTextMarkerPrefix(from element: AXUIElement, maxPrefix: Int) -> String? {
+        var current: AXUIElement? = element
+        for _ in 0..<8 {
+            guard let node = current else { break }
+            var selectedRangeRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, "AXSelectedTextMarkerRange" as CFString, &selectedRangeRef) == .success,
+               let selectedRangeRef {
+                // Skip if user currently has non-empty text selected.
+                var selectedStrRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    node,
+                    "AXStringForTextMarkerRange" as CFString,
+                    selectedRangeRef,
+                    &selectedStrRef
+                ) == .success,
+                   let selectedStr = selectedStrRef as? String,
+                   !selectedStr.isEmpty {
+                    return nil
+                }
+
+                var caretMarkerRef: CFTypeRef?
+                var startMarkerRef: CFTypeRef?
+                if AXUIElementCopyParameterizedAttributeValue(
+                    node,
+                    "AXStartTextMarkerForTextMarkerRange" as CFString,
+                    selectedRangeRef,
+                    &caretMarkerRef
+                ) == .success,
+                   AXUIElementCopyAttributeValue(node, "AXStartTextMarker" as CFString, &startMarkerRef) == .success,
+                   let caretMarkerRef,
+                   let startMarkerRef {
+                    let pair: CFArray = [startMarkerRef, caretMarkerRef] as CFArray
+                    var prefixRangeRef: CFTypeRef?
+                    if AXUIElementCopyParameterizedAttributeValue(
+                        node,
+                        "AXTextMarkerRangeForUnorderedTextMarkers" as CFString,
+                        pair,
+                        &prefixRangeRef
+                    ) == .success,
+                       let prefixRangeRef {
+                        var strRef: CFTypeRef?
+                        if AXUIElementCopyParameterizedAttributeValue(
+                            node,
+                            "AXStringForTextMarkerRange" as CFString,
+                            prefixRangeRef,
+                            &strRef
+                        ) == .success,
+                           let full = strRef as? String,
+                           !full.isEmpty {
+                            return full.count > maxPrefix ? String(full.suffix(maxPrefix)) : full
+                        }
+                    }
+                }
+            }
+
+            var roleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(node, kAXRoleAttribute as CFString, &roleRef) == .success,
+               let role = roleRef as? String,
+               role == "AXWebArea" || role == (kAXWindowRole as String) {
+                break
+            }
+            var parentRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, kAXParentAttribute as CFString, &parentRef) == .success,
+                  let parentRef,
+                  CFGetTypeID(parentRef) == AXUIElementGetTypeID() else {
+                break
+            }
+            let parent = unsafeDowncast(parentRef, to: AXUIElement.self)
+            AXUIElementSetMessagingTimeout(parent, axTimeoutSeconds)
+            current = parent
         }
         return nil
     }
