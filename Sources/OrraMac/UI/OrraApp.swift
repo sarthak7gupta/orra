@@ -137,6 +137,22 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         menu.addItem(.separator())
 
+        let dictationItem = NSMenuItem(title: "Voice Dictation", action: #selector(toggleDictationEnabledAction), keyEquivalent: "")
+        dictationItem.target = self
+        dictationItem.state = controller.settings.dictationEnabled ? .on : .off
+        menu.addItem(dictationItem)
+
+        let autocompleteItem = NSMenuItem(title: "Text Completion (Tab)", action: #selector(toggleAutocompleteEnabledAction), keyEquivalent: "")
+        autocompleteItem.target = self
+        autocompleteItem.state = controller.settings.autocomplete.enabled ? .on : .off
+        menu.addItem(autocompleteItem)
+
+        let autocorrectItem = NSMenuItem(title: "Local Auto-Correct", action: #selector(toggleAutocorrectEnabledAction), keyEquivalent: "")
+        autocorrectItem.target = self
+        autocorrectItem.state = controller.settings.autocorrect.enabled ? .on : .off
+        menu.addItem(autocorrectItem)
+        menu.addItem(.separator())
+
         let openItem = NSMenuItem(title: "Open Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
         openItem.target = self
         menu.addItem(openItem)
@@ -156,6 +172,21 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func cancelDictationAction() {
         controller.cancelEverything()
+    }
+
+    @objc private func toggleDictationEnabledAction() {
+        controller.settings.dictationEnabled.toggle()
+        controller.persistSettings()
+    }
+
+    @objc private func toggleAutocompleteEnabledAction() {
+        controller.settings.autocomplete.enabled.toggle()
+        controller.persistSettings()
+    }
+
+    @objc private func toggleAutocorrectEnabledAction() {
+        controller.settings.autocorrect.enabled.toggle()
+        controller.persistSettings()
     }
 
     @objc private func openSettingsAction() {
