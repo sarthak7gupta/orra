@@ -1,6 +1,6 @@
 # Orra
 
-[Visit the Orra website](https://sarthak7gupta.github.io/orra/)
+[Visit the Orra website](https://orra.sarthak7gupta.com/)
 
 > **The ultra-fast, private, zero-subscription Mac voice dictation, Tab autocomplete, and local learning auto-correct layer.**
 
