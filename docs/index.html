@@ -8,7 +8,7 @@
   <link rel="icon" href="app-icon.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@1&display=swap">
-  <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="site.css?v=38.2">
   <script>
     try {
       if (localStorage.getItem('orra-theme') === 'light') document.documentElement.dataset.theme = 'light';
@@ -80,7 +80,20 @@
     </section>
     <div class="specs wrap">
       <span><b>3× faster</b> Speak at ~150 WPM</span><span><b>3 MB</b> Universal DMG</span>
-      <span><b>Swift 6</b> Native Mac app</span><span><b>$0</b> MIT open source</span>
+      <span><b>93 ms</b> Median Tab suggestion</span><span><b>$0</b> MIT open source</span>
+    </div>
+    <div class="wrap">
+      <aside class="bench" aria-label="Autocomplete benchmarks">
+        <p class="bench-head"><span class="bench-dot" aria-hidden="true"></span>Benchmarked on MacBook Air · M5 · 16 GB · on battery</p>
+        <div class="bench-stats">
+          <div><b>93 ms</b><span>Live median, keystroke to ghost text</span></div>
+          <div><b>161 ms</b><span>Median model and filtering time</span></div>
+          <div><b>336 ms</b><span>99th percentile, warm</span></div>
+          <div><b>~0.5 s</b><span>With 14,000 characters of context</span></div>
+          <div><b>1.9 GB</b><span>Peak memory of the local worker</span></div>
+        </div>
+        <p class="bench-note">Qwen 3.5 2B Base running on device. 60 live typing scenarios, plus 699 requests replayed through Orra’s production pipeline. Times vary with the Mac, editor and typing speed.</p>
+      </aside>
     </div>
     <section id="features" class="section wrap">
       <div class="section-head">
@@ -107,7 +120,7 @@
             <svg class="icon card-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h6M6 5v14M3 19h6M11 12h8m-4-4 4 4-4 4M22 6v12"/></svg>
             Autocomplete <kbd>Tab ⇥</kbd>
           </div>
-          <div class="feature-body"><h3>Finish a sentence</h3><p>Pause for a context-aware ghost suggestion. Press Tab to accept it or keep typing to dismiss it.</p></div>
+          <div class="feature-body"><h3>Finish a sentence</h3><p>Suggestions appear as you type, drawn from the text around your cursor. Press Tab to accept the next word, or keep typing straight through it.</p></div>
         </article>
         <article class="feature-card">
           <div class="feature-card-top">
@@ -183,7 +196,7 @@
             </tr>
             <tr>
               <th scope="row">Tab completion</th>
-              <td>Built in, opt-in</td>
+              <td>Built in, opt-in, runs on device</td>
               <td>Varies by service and plan</td>
               <td>Varies by app</td>
             </tr>
@@ -206,7 +219,7 @@
       <dl data-fade>
         <dt>On device</dt><dd>Use Apple Speech or install Parakeet or Whisper in Local Models. Add Gemma, Qwen, Llama or Mistral for offline edits and suggestions.</dd>
         <dt>Cloud services</dt><dd>Speech providers receive audio. Writing providers receive text and any context you enable. Bring your own keys for Groq, OpenAI or Gemini.</dd>
-        <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. It skips terminals, IDEs and supported password managers.</dd>
+        <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. With the built-in Qwen model, that text never leaves your Mac. It skips terminals, IDEs and supported password managers.</dd>
         <dt>Local typing profile</dt><dd>Auto-correct learns your vocabulary, recurring typo habits and word pairs entirely on-device in a private 0600 file you can inspect or reset anytime.</dd>
       </dl>
     </section>
@@ -298,6 +311,6 @@
   <footer class="wrap footbottom">
     <span>© 2026 Orra</span><a href="#top">Back to top ↑</a>
   </footer>
-  <script src="site.js"></script>
+  <script src="site.js?v=38.2"></script>
 </body>
 </html>

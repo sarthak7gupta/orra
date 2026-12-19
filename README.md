@@ -28,8 +28,23 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 - **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Cursor/Terminal → AI Prompt, Notes → Notes) with custom per-app overrides and opt-in bounded screen context for accurate name/term spelling.
 
 ### Context-Aware Tab Autocomplete (Opt-In)
-- **Inline Ghost Text & Word-by-Word Tab Acceptance:** Renders baseline-aligned inline ghost text directly at the caret with a compact `⇥ | TAB` indicator pill. Press `Tab` to accept word by word, keep typing to smoothly consume matching characters, or press `Esc` to dismiss.
-- **Warm Local `Qwen 3.5 2B Base` Engine (`llama-server`):** Runs raw next-token completion on a localhost-only warm server with KV-cache prompt reuse (~80–150 ms per suggestion) and GBNF prefix-grammar BPE healing for accurate half-word completions (e.g. `sugge` → `stion`). Also supports configurable **Prediction Length** (`Short / Medium / Long`) and cloud BYOK models.
+- **Inline ghost text** appears at the caret with a small key hint. Orra floats the suggestion below the line if there is text to its right or too little room. Press Tab to accept one word, keep typing to consume matching text, or press Esc to dismiss it.
+- **Predict while typing** is on by default for managed Qwen 3.5 2B Base. Orra starts work locally as you type and checks the draft, field, selection and cursor again before displaying the remaining words. Turn it off in Autocomplete to wait for a pause.
+- **Local context** includes up to 14,000 characters before and 200 after the cursor, subject to a 4,096-token model window. The signed, authenticated loopback worker warms up during the model check and exits after ten idle minutes. The Mac spelling checker can repair an invalid suggested word ending without changing any text already typed.
+- **Other providers** wait for the configured pause. Their prompt includes up to 500 characters before and 200 after the cursor, app and window context, and the chosen style. Only select a hosted provider if you want it to receive that data.
+- **Benchmarks (MacBook Air M5, 16 GB, on battery, managed Qwen 3.5 2B Base):**
+
+  | Measure | Result |
+  |---|---|
+  | Live typing, keystroke to visible ghost text (60 scenarios) | 93 ms median, 274 ms p90 (previous build: 540 ms median) |
+  | Warm model + filtering, 82 drafts × 5 passes | 161 ms median, 227 ms p90, 336 ms p99; 89% shown; identical output in all 5 passes |
+  | Keystroke-by-keystroke replay (264 requests) | 166 ms median, 282 ms p99; 95% shown |
+  | Context before the cursor: 500 / 2,000 / 6,000 / 14,000 characters | 203 / 406 / 440 / 503 ms median |
+  | First request after the worker starts | 0.6–1.2 s typical |
+  | Peak worker memory | 1.9 GB resident |
+
+  Replay times exclude typing and UI. Predict While Typing hides part of that time in live use, which is why the live median is lower. Times vary with the Mac, editor and typing speed.
+- **Evaluation** runs locally with `python3 scripts/eval_autocomplete.py` after packaging and installing Qwen. It prints the actual Swift provider results for synthetic drafts, checks targeted word starts and suppressions, and reports warm inference and postprocessing time. Live display timing also depends on typing, the editor and Accessibility.
 - **Conflict & Privacy Guardrails:** Auto-disabled in IDEs (Xcode, Cursor, VS Code, JetBrains, Android Studio), terminals, Orra itself, password managers (1Password, Keychain, Bitwarden), and `AXSecureTextField` inputs. Revalidates PID, focused `AXUIElement` (`CFEqual`), and exact caret offset before inserting.
 
 ### Local Learning Auto-Correct (Opt-In, 100% Offline)
@@ -58,7 +73,7 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 
 **Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
 
-Model cards link to the publishers and their terms. Local inference works offline after installation. Each request starts a helper process, so larger models can add latency, especially for autocomplete. Whisper and Parakeet use private temporary WAVs. Local text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends.
+Model cards link to the publishers and their terms. Local inference works offline after installation. Whisper and Parakeet use private temporary WAVs. Command-line text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends. Warm Qwen autocomplete sends the prompt to the local worker in memory.
 
 ## Requirements & Permissions
 
@@ -126,6 +141,10 @@ orra/
 ```
 
 ---
+
+## Acknowledgements
+
+Orra’s local autocomplete pipeline was redesigned after studying [Cotabby](https://github.com/FuJacob/cotabby) by Jacob Fu, especially its public [architecture notes](https://github.com/FuJacob/cotabby/blob/v0.7.0-beta/ARCHITECTURE.md) on predicting while typing, long caret context and word-completion repair. Orra contains no Cotabby source code. Cotabby is licensed separately under AGPL-3.0.
 
 ## License
 
