@@ -37,17 +37,15 @@ struct ManagedEngine: STTProvider, LLMProvider {
            let data = prompt.user.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let prefix = json["prefix"] as? String {
-            let appName = json["target_app"] as? String
-            let windowTitle = json["window_title"] as? String
-            let forceCompleteWord = (json["force_complete_word"] as? Bool) ?? false
-            return try await completeBaseInline(
+            let request = BaseCompletion(
                 prefix: prefix,
-                appName: appName,
-                windowTitle: windowTitle,
-                forceCompleteWord: forceCompleteWord,
-                maxOut: prompt.maxTokens ?? 48,
-                modelPath: modelPath
+                suffix: json["suffix"] as? String ?? "",
+                app: json["target_app"] as? String,
+                title: json["window_title"] as? String,
+                style: DictationStyle(rawValue: json["style"] as? String ?? "") ?? .clean,
+                budget: prompt.maxTokens ?? 48
             )
+            return try await completeBaseInline(request, modelPath: modelPath)
         }
 
         // Small local 1B instruct models produce far more coherent inline completions from plain-text
@@ -91,125 +89,25 @@ struct ManagedEngine: STTProvider, LLMProvider {
         return text
     }
 
-    private func completeBaseInline(
-        prefix: String,
-        appName: String?,
-        windowTitle: String?,
-        forceCompleteWord: Bool,
-        maxOut: Int,
-        modelPath: String
-    ) async throws -> String {
-        let trimmedPrefix = String(prefix.suffix(420))
-        let prefixIsASCII = trimmedPrefix.unicodeScalars.allSatisfy { $0.value < 0x0250 }
-
-        // Real app + window grounding (NO fake example message that poisons the user's topic!).
-        let cleanApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanWin = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let header: String
-        if let cleanApp, !cleanApp.isEmpty, let cleanWin, !cleanWin.isEmpty {
-            header = "Context: \(cleanApp) (\(cleanWin))\nDraft:\n"
-        } else if let cleanApp, !cleanApp.isEmpty {
-            header = "Context: \(cleanApp)\nDraft:\n"
-        } else {
-            header = "Draft:\n"
+    private func completeBaseInline(_ request: BaseCompletion, modelPath: String) async throws -> String {
+        if let result = try await LlamaServerClient.shared.complete(request, manager: manager, modelPath: modelPath) {
+            return result
         }
 
-        // Trailing-space BPE healing: Qwen/Llama BPE tokens start with leading spaces (" review"),
-        // so leaving a bare trailing space in the prompt forces digit/garbage tokens.
-        // We strip the trailing space from the prompt and move it into the GBNF prefix instead.
-        let partialSplit = AutocompleteEngine.splitTrailingPartialWord(trimmedPrefix)
-        let basePrompt: String
-        let grammar: String
-        let stripPrefix: String?
-        if let split = partialSplit {
-            let fullCtx = header + split.context
-            let hadSpace = fullCtx.hasSuffix(" ")
-            basePrompt = hadSpace ? String(fullCtx.dropLast(1)) : fullCtx
-            let gPrefix = (hadSpace ? " " : "") + split.partialWord
-            let escaped = gPrefix
-                .replacingOccurrences(of: "\\", with: "\\\\")
-                .replacingOccurrences(of: "\"", with: "\\\"")
-            if forceCompleteWord {
-                // Force at least one letter so incomplete words (e.g. "sugge", "wa") always finish!
-                grammar = #"root ::= ""# + escaped + #"" [A-Za-z]+ [A-Za-z0-9 ,.!?:;'()-]*"#
-            } else {
-                grammar = #"root ::= ""# + escaped + #"" [A-Za-z0-9 ,.!?:;'()-]*"#
-            }
-            stripPrefix = gPrefix
-        } else {
-            let full = header + trimmedPrefix
-            let hadSpace = full.hasSuffix(" ")
-            basePrompt = hadSpace ? String(full.dropLast(1)) : full
-            if prefixIsASCII {
-                grammar = hadSpace
-                    ? #"root ::= " " [A-Za-z0-9][A-Za-z0-9 ,.!?:;'()-]*"#
-                    : #"root ::= [A-Za-z0-9 ,.!?:;'()-]*"#
-            } else {
-                grammar = #"root ::= [^\n\r<]*"#
-            }
-            stripPrefix = hadSpace ? " " : nil
-        }
-
-        // Snappy token budget scaled to Prediction Length (Short: 8, Medium: 12, Long: 22).
-        let baseMaxTokens: Int = if maxOut <= 24 {
-            8
-        } else if maxOut <= 48 {
-            12
-        } else {
-            22
-        }
-        let stopTokens = ["\n", "<think>", "<|endoftext|>", "<|im_end|>"]
-
-        var text: String
-        if let serverURL = manager.verifiedEngine(named: "llama-server") {
-            text = try await LlamaServerClient.shared.complete(
-                serverExecutable: serverURL,
-                modelPath: modelPath,
-                prompt: basePrompt,
-                grammar: grammar,
-                maxTokens: baseMaxTokens,
-                stop: stopTokens
-            )
-        } else {
-            let input = try Self.temporaryFile(Data(basePrompt.utf8), extension: "txt")
-            defer { try? FileManager.default.removeItem(at: input) }
-            let grammarFile = try Self.temporaryFile(Data(grammar.utf8), extension: "gbnf")
-            defer { try? FileManager.default.removeItem(at: grammarFile) }
-
-            let args = [
-                "-m", modelPath,
-                "-no-cnv", "--single-turn", "--no-display-prompt", "--no-warmup", "--simple-io", "--no-escape",
-                "-f", input.path,
-                "--grammar-file", grammarFile.path,
-                "-c", "1024", "-n", String(baseMaxTokens), "--temp", "0.0", "--repeat-penalty", "1.1",
-                "-r", "\n", "-r", "<think>", "-r", "<|endoftext|>", "-r", "<|im_end|>"
-            ]
-            text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 15)
-        }
+        // Older installations may only have the signed command-line helper.
+        let input = try Self.temporaryFile(Data(request.prompt.suffix(950).utf8), extension: "txt")
+        defer { try? FileManager.default.removeItem(at: input) }
+        let grammarFile = try Self.temporaryFile(Data(request.grammar.utf8), extension: "gbnf")
+        defer { try? FileManager.default.removeItem(at: grammarFile) }
+        let args = [
+            "-m", modelPath, "-no-cnv", "--single-turn", "--no-display-prompt", "--no-warmup",
+            "--simple-io", "--no-escape", "-f", input.path, "--grammar-file", grammarFile.path,
+            "-c", "4096", "-n", String(request.maxTokens), "--temp", "0.0", "--repeat-penalty", "1.0"
+        ] + BaseCompletion.stop.flatMap { ["-r", $0] }
+        var text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 15)
         let marker = " [end of text]"
         if text.hasSuffix(marker) { text.removeLast(marker.count) }
-
-        if let stripPrefix, text.lowercased().hasPrefix(stripPrefix.lowercased()) {
-            text = String(text.dropFirst(stripPrefix.count))
-        }
-
-        // Trim cleanly at the first sentence end (. ? !) if the model started a second sentence.
-        if let range = text.range(of: #"^.+?[.?!](?=\s+|$)"#, options: .regularExpression) {
-            let firstSentence = String(text[range])
-            if firstSentence.trimmingCharacters(in: .whitespaces).count >= 2 {
-                text = firstSentence
-            }
-        }
-
-        // If the user's prefix is ASCII/Latin, strip any bilingual CJK drift as defense-in-depth.
-        if prefixIsASCII, let cjkIdx = text.unicodeScalars.firstIndex(where: { $0.value >= 0x2E80 }) {
-            text = String(text[..<cjkIdx]).trimmingCharacters(in: .whitespaces)
-        }
-
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw OrraError.decodingError("The local model returned no text.")
-        }
-        return text
+        return try request.continuation(text, hitLimit: false)
     }
 
     private static func temporaryFile(_ data: Data, extension suffix: String) throws -> URL {

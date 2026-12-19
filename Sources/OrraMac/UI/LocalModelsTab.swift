@@ -133,7 +133,7 @@ struct LocalModelsTab: View {
                 Text("Downloading \(ByteCountFormatter.string(fromByteCount: received, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             } else if !ready, let size = controller.modelManager.engineSize(model) {
-                Text("Includes an additional \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) for \(model.engine).")
+                Text("Includes an additional \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)) for local inference.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let message = controller.modelMessages[model] {

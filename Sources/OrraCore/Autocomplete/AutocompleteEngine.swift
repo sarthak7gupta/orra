@@ -67,6 +67,18 @@ public enum AutocompletePredictionLength: String, CaseIterable, Codable, Sendabl
 public struct AutocompleteSettings: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var debounceMilliseconds: Int
+    public var predictWhileTyping: Bool
+
+    public var usesLocalBaseModel: Bool {
+        provider == .managed && model == ManagedModel.qwen35Base.id
+    }
+
+    public var predictsAhead: Bool { usesLocalBaseModel && predictWhileTyping }
+
+    public var prefixLimit: Int {
+        usesLocalBaseModel ? AutocompleteEngine.localPrefixLimit : AutocompleteEngine.defaultPrefixLimit
+    }
+
     public var acceptKey: AutocompleteAcceptKey
     public var predictionLength: AutocompletePredictionLength
     /// Dedicated fast model provider for low-latency autocomplete (independent of dictation cleanup).
@@ -78,6 +90,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
     public init(
         enabled: Bool = false,
         debounceMilliseconds: Int = 320,
+        predictWhileTyping: Bool = true,
         acceptKey: AutocompleteAcceptKey = .tab,
         predictionLength: AutocompletePredictionLength = .medium,
         provider: LLMProviderKind = .groq,
@@ -86,6 +99,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
         disabledBundleIDs: [String] = []
     ) {
         self.enabled = enabled
+        self.predictWhileTyping = predictWhileTyping
         self.debounceMilliseconds = max(150, min(1_500, debounceMilliseconds))
         self.acceptKey = acceptKey
         self.predictionLength = predictionLength
@@ -96,7 +110,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, debounceMilliseconds, acceptKey, predictionLength
+        case enabled, debounceMilliseconds, predictWhileTyping, acceptKey, predictionLength
         case provider, model, customBaseURL, disabledBundleIDs
     }
 
@@ -104,6 +118,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AutocompleteSettings()
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
+        predictWhileTyping = try c.decodeIfPresent(Bool.self, forKey: .predictWhileTyping) ?? defaults.predictWhileTyping
         let rawDebounce = try c.decodeIfPresent(Int.self, forKey: .debounceMilliseconds) ?? defaults.debounceMilliseconds
         self.debounceMilliseconds = max(150, min(1_500, rawDebounce))
         let rawAccept = try c.decodeIfPresent(String.self, forKey: .acceptKey)
@@ -142,13 +157,15 @@ public enum AutocompleteEngine {
         "com.jetbrains."
     ]
 
+    public static let defaultPrefixLimit = 500
+    public static let localPrefixLimit = 14_000
     public static let minimumPrefixCharacters = 3
     public static let maxSuggestionCharacters = 140
 
-    /// Splits a trailing half-typed ASCII word (e.g. `"I would like to sugge"` → `("I would like to ", "sugge")`)
+    /// Splits a trailing half-typed word (e.g. `"I would like to sugge"` → `("I would like to ", "sugge")`)
     /// so base-model BPE tokenizers can heal token boundaries cleanly using a prefix grammar.
     public static func splitTrailingPartialWord(_ prefix: String) -> (context: String, partialWord: String)? {
-        guard let last = prefix.last, last.isASCII, (last.isLetter || last == "'") else {
+        guard let last = prefix.last, last.isLetter || last == "'" else {
             return nil
         }
         var idx = prefix.endIndex
@@ -156,7 +173,7 @@ public enum AutocompleteEngine {
         while idx > prefix.startIndex {
             let prev = prefix.index(before: idx)
             let ch = prefix[prev]
-            if ch.isASCII && (ch.isLetter || ch == "'") {
+            if ch.isLetter || ch == "'" {
                 idx = prev
                 count += 1
                 if count > 24 { return nil }
@@ -256,7 +273,7 @@ public enum AutocompleteEngine {
         windowTitle: String? = nil,
         style: DictationStyle,
         predictionLength: AutocompletePredictionLength = .medium,
-        forceCompleteTrailingWord: Bool = false
+        localBaseModel: Bool = false
     ) -> PromptPair {
         let system = [
             "You are Orra Autocomplete, a fast inline writing completion engine.",
@@ -273,21 +290,19 @@ public enum AutocompleteEngine {
             let target_app: String?
             let window_title: String?
             let style: String
-            let force_complete_word: Bool
             let prefix: String
             let suffix: String
         }
 
         let cleanApp = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let boundedPrefix = prefix.count > 500 ? String(prefix.suffix(500)) : prefix
+        let boundedPrefix = String(prefix.suffix(localBaseModel ? localPrefixLimit : defaultPrefixLimit))
         let boundedSuffix = suffix.count > 200 ? String(suffix.prefix(200)) : suffix
 
         let payload = AutocompletePayload(
             target_app: (cleanApp?.isEmpty == false) ? cleanApp : nil,
             window_title: (cleanTitle?.isEmpty == false) ? String(cleanTitle!.prefix(120)) : nil,
             style: style.rawValue,
-            force_complete_word: forceCompleteTrailingWord,
             prefix: boundedPrefix,
             suffix: boundedSuffix
         )

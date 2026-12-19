@@ -496,8 +496,8 @@ public final class AppController {
         if !settings.dictationEnabled && isRecording {
             cancelEverything()
         }
-        if !settings.autocomplete.enabled {
-            autocomplete.dismiss()
+        autocomplete.dismiss()
+        if !settings.autocomplete.enabled || !settings.autocomplete.usesLocalBaseModel {
             Task { await LlamaServerClient.shared.shutdown() }
         }
         if !settings.autocorrect.enabled {

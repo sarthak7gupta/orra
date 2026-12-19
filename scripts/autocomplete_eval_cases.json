@@ -3,202 +3,395 @@
     "id": "chat_free_to",
     "app": "Slack",
     "style": "chat",
-    "prefix": "Hey, are you free to ",
-    "good_signals": ["talk", "chat", "meet", "hop", "grab", "call", "catch", "jump", "sync"],
-    "bad_signals": ["10:", "20", "100%"]
+    "prefix": "Hey, are you free to "
   },
   {
     "id": "chat_get_back",
     "app": "Slack",
     "style": "chat",
-    "prefix": "Let me check and get ",
-    "good_signals": ["back to you"],
-    "bad_signals": ["100%", "correct answer", "question:"]
+    "prefix": "Let me check and get "
   },
   {
     "id": "chat_late_reply",
     "app": "Messages",
     "style": "chat",
-    "prefix": "Sorry for the late ",
-    "good_signals": ["reply", "response"],
-    "bad_signals": ["10", "20"]
+    "prefix": "Sorry for the late "
   },
   {
     "id": "chat_sounds_good",
     "app": "Slack",
     "style": "chat",
-    "prefix": "Sounds good, I will ",
-    "good_signals": ["send", "let you know", "take a look", "get", "check", "do", "update", "be there", "see you"],
-    "bad_signals": ["100%", "20"]
+    "prefix": "Sounds good, I will "
   },
   {
     "id": "email_questions",
     "app": "Mail",
     "style": "email",
-    "prefix": "Please let me know if you have any ",
-    "good_signals": ["questions", "feedback", "thoughts", "concerns"],
-    "bad_signals": ["10", "20"]
+    "prefix": "Please let me know if you have any "
   },
   {
     "id": "email_follow_up",
     "app": "Mail",
     "style": "email",
-    "prefix": "Just wanted to follow up on ",
-    "good_signals": ["this", "our", "the", "my", "your"],
-    "bad_signals": ["2018", "2019", "2020", "previous post"]
+    "prefix": "Just wanted to follow up on "
   },
   {
     "id": "email_looking_forward",
     "app": "Mail",
     "style": "email",
-    "prefix": "Looking forward to ",
-    "good_signals": ["hearing", "seeing", "working", "catching", "meeting", "speaking", "talking", "our"],
-    "bad_signals": ["2025", "Dragon", "Chinese New Year"]
+    "prefix": "Looking forward to "
   },
   {
     "id": "email_thanks_sending",
     "app": "Mail",
     "style": "email",
-    "prefix": "Thanks for sending over the ",
-    "good_signals": ["details", "info", "information", "updated", "doc", "file", "link", "notes", "deck", "report", "draft"],
-    "bad_signals": ["2019", "2020", "season schedule"]
+    "prefix": "Thanks for sending over the "
   },
   {
     "id": "email_share_the",
     "app": "Mail",
     "style": "email",
-    "prefix": "Can you please share the ",
-    "good_signals": ["link", "details", "doc", "document", "notes", "file", "slides", "recording", "updated"],
-    "bad_signals": ["2023", "2024", "Bachelor", "academic year"]
+    "prefix": "Can you please share the "
   },
   {
     "id": "email_design_review",
     "app": "Mail",
     "style": "email",
-    "prefix": "Hey Maya, can we move the design ",
-    "good_signals": ["review", "meeting", "sync", "call", "session"],
-    "bad_signals": ["10", "cm"]
+    "prefix": "Hey Maya, can we move the design "
   },
   {
     "id": "midword_ques",
     "app": "Mail",
     "style": "email",
-    "prefix": "Please let me know if you have any ques",
-    "partial_word": "ques",
-    "expected_word_prefixes": ["questions"],
-    "bad_signals": ["itons"]
+    "prefix": "Please let me know if you have any ques"
   },
   {
     "id": "midword_sugge",
     "app": "Slack",
     "style": "chat",
-    "prefix": "I would like to sugge",
-    "partial_word": "sugge",
-    "expected_word_prefixes": ["suggest"],
-    "bad_signals": ["proper noun", "smart home", "est "]
+    "prefix": "I would like to sugge"
   },
   {
     "id": "midword_implem",
     "app": "Slack",
     "style": "chat",
-    "prefix": "I think we should implem",
-    "partial_word": "implem",
-    "expected_word_prefixes": ["implement"],
-    "bad_signals": ["create a new account"]
+    "prefix": "I think we should implem"
   },
   {
     "id": "midword_docu",
     "app": "Slack",
     "style": "chat",
-    "prefix": "Can you send me the docu",
-    "partial_word": "docu",
-    "expected_word_prefixes": ["document", "documentation", "docs"],
-    "bad_signals": ["2019", "2020"]
+    "prefix": "Can you send me the docu"
   },
   {
     "id": "midword_meet",
     "app": "Mail",
     "style": "email",
-    "prefix": "Let's schedule a meet",
-    "partial_word": "meet",
-    "expected_word_prefixes": ["meeting"],
-    "bad_signals": ["2019", "2020"]
+    "prefix": "Let's schedule a meet"
   },
   {
     "id": "midword_resp",
     "app": "Mail",
     "style": "email",
-    "prefix": "Thanks for the quick resp",
-    "partial_word": "resp",
-    "expected_word_prefixes": ["response"],
-    "bad_signals": ["2019", "2020"]
+    "prefix": "Thanks for the quick resp"
   },
   {
     "id": "midword_tomorr",
     "app": "Messages",
     "style": "chat",
-    "prefix": "See you tomorr",
-    "partial_word": "tomorr",
-    "expected_word_prefixes": ["tomorrow"],
-    "bad_signals": []
+    "prefix": "See you tomorr"
   },
   {
     "id": "midword_defini",
     "app": "Slack",
     "style": "chat",
-    "prefix": "That sounds defini",
-    "partial_word": "defini",
-    "expected_word_prefixes": ["definitely"],
-    "bad_signals": []
+    "prefix": "That sounds defini"
   },
   {
     "id": "solo_sugg",
     "app": "Notes",
     "style": "notes",
-    "prefix": "sugg",
-    "partial_word": "sugg",
-    "expected_word_prefixes": ["suggest", "suggestion", "suggestions"],
-    "bad_signals": ["100000", "I'm not sure"]
+    "prefix": "sugg"
   },
   {
     "id": "multiline_sugg",
     "app": "Slack",
     "style": "chat",
-    "prefix": "can we make it a bit faster?\n\nsugg",
-    "partial_word": "sugg",
-    "expected_word_prefixes": ["suggest", "suggestion", "suggestions"],
-    "bad_signals": ["I'm not sure", "100000"]
+    "prefix": "can we make it a bit faster?\n\nsugg"
   },
   {
     "id": "notes_action_items",
     "app": "Notes",
     "style": "notes",
-    "prefix": "Action items for next ",
-    "good_signals": ["week", "sprint", "meeting", "release", "steps"],
-    "bad_signals": ["2019", "2020", "10"]
+    "prefix": "Action items for next "
   },
   {
     "id": "prompt_explain",
     "app": "Chrome",
     "style": "clean",
-    "prefix": "Can you explain how ",
-    "good_signals": ["to", "this", "the", "it"],
-    "bad_signals": ["10", "2019"]
+    "prefix": "Can you explain how "
   },
   {
     "id": "work_fix_the",
     "app": "Slack",
     "style": "chat",
-    "prefix": "We need to fix the ",
-    "good_signals": ["bug", "issue", "problem", "alignment", "build", "error", "crash", "layout", "performance"],
-    "bad_signals": ["2019", "2020", "10"]
+    "prefix": "We need to fix the "
   },
   {
     "id": "email_best_regards",
     "app": "Mail",
     "style": "email",
-    "prefix": "Happy to help! Let me know what ",
-    "good_signals": ["you think", "works", "else", "time", "questions"],
-    "bad_signals": ["10", "2019"]
+    "prefix": "Happy to help! Let me know what "
+  },
+  {
+    "id": "editor_01",
+    "prefix": "hey i just got home, do you still wanna "
+  },
+  {
+    "id": "editor_02",
+    "prefix": "stuck in traffic, i'll be there in "
+  },
+  {
+    "id": "editor_03",
+    "prefix": "no worries at all, take your "
+  },
+  {
+    "id": "editor_04",
+    "prefix": "can you send me the link to the "
+  },
+  {
+    "id": "editor_05",
+    "prefix": "i tried the new build and it still "
+  },
+  {
+    "id": "editor_06",
+    "prefix": "I can do Tuesday or Thursday. Which day works "
+  },
+  {
+    "id": "editor_07",
+    "prefix": "Would you mind taking a look at the attached "
+  },
+  {
+    "id": "editor_08",
+    "prefix": "I'll send the revised estimate as soon as "
+  },
+  {
+    "id": "editor_09",
+    "prefix": "Thanks for flagging this. I've forwarded your email to "
+  },
+  {
+    "id": "editor_10",
+    "prefix": "Before we renew, could you confirm whether the price includes "
+  },
+  {
+    "id": "editor_11",
+    "prefix": "The bug only happens when I switch from dark mode to "
+  },
+  {
+    "id": "editor_12",
+    "prefix": "The tests pass locally but fail in "
+  },
+  {
+    "id": "editor_13",
+    "prefix": "If the API returns a 429, we should "
+  },
+  {
+    "id": "editor_14",
+    "prefix": "The login redirect works in Safari but "
+  },
+  {
+    "id": "editor_15",
+    "prefix": "We need to roll back the deploy because "
+  },
+  {
+    "id": "editor_16",
+    "prefix": "Could you double-check the implemen"
+  },
+  {
+    "id": "editor_17",
+    "prefix": "Do you have any dietary restric"
+  },
+  {
+    "id": "editor_18",
+    "prefix": "I'm really looking forw"
+  },
+  {
+    "id": "editor_19",
+    "prefix": "Would you be avai",
+    "expectedStart": "lable"
+  },
+  {
+    "id": "editor_20",
+    "prefix": "can we resched"
+  },
+  {
+    "id": "editor_21",
+    "prefix": "Please send this to Priya"
+  },
+  {
+    "id": "editor_22",
+    "prefix": "We track this in Linear",
+    "expectedStart": null
+  },
+  {
+    "id": "editor_23",
+    "prefix": "The meeting starts at 3:30 "
+  },
+  {
+    "id": "editor_24",
+    "prefix": "The total is $84. We paid $50, so we still owe ",
+    "expectedStart": "$34"
+  },
+  {
+    "id": "editor_25",
+    "prefix": "The pickup code is 7419. When you arrive, enter "
+  },
+  {
+    "id": "editor_26",
+    "prefix": "Leena is handling the venue. The caterer is Dev. For questions about food, contact ",
+    "expectedStart": "Dev"
+  },
+  {
+    "id": "editor_27",
+    "prefix": "We're calling the new project Blue Finch. The project name is ",
+    "expectedStart": "Blue Finch"
+  },
+  {
+    "id": "editor_28",
+    "prefix": "The launch moved from April to June. We're now planning to launch in ",
+    "expectedStart": "June"
+  },
+  {
+    "id": "editor_29",
+    "prefix": "¿Me puedes enviar el enlace de la reuni",
+    "expectedStart": "ón"
+  },
+  {
+    "id": "editor_30",
+    "prefix": "Gracias por tu ayuda, nos vemos "
+  },
+  {
+    "id": "editor_31",
+    "prefix": "kal subah milte hain, mujhe bas "
+  },
+  {
+    "id": "editor_32",
+    "prefix": "मुझे बताना कि तुम कब "
+  },
+  {
+    "id": "editor_33",
+    "prefix": "I'm looking ",
+    "suffix": " to hearing from you.",
+    "expectedStart": "forward"
+  },
+  {
+    "id": "editor_34",
+    "prefix": "Can you send me the ",
+    "suffix": " before lunch?"
+  },
+  {
+    "id": "editor_35",
+    "prefix": "We need to resched",
+    "suffix": " the meeting for Friday.",
+    "expectedStart": "ule"
+  },
+  {
+    "id": "editor_36",
+    "prefix": "The release is ready. "
+  },
+  {
+    "id": "editor_37",
+    "prefix": "Please check the attachement "
+  },
+  {
+    "id": "editor_38",
+    "prefix": "Email the notes to test@exam",
+    "expectedStart": null
+  },
+  {
+    "id": "editor_39",
+    "prefix": "that's all, thanks!"
+  },
+  {
+    "id": "editor_40",
+    "prefix": "FYI"
+  },
+  {
+    "id": "editor_41",
+    "prefix": "The workshop is in room Maple. This is the final version of the schedule for the workshop. Everyone will get a printed copy when they arrive. The agenda includes a short welcome, two sessions with a break in between and an open discussion to close. We are bringing extra handouts for anyone who has trouble reading the slides from the back. People who have registered already will receive an email with directions. Please bring a bottle of water and arrive at least ten minutes before the first session. A reminder that the workshop is in room ",
+    "expectedStart": "Maple"
+  },
+  {
+    "id": "editor_42",
+    "prefix": "The workshop is in room Cedar. This is the final version of the schedule for the workshop. Everyone will get a printed copy when they arrive. The agenda includes a short welcome, two sessions with a break in between and an open discussion to close. We are bringing extra handouts for anyone who has trouble reading the slides from the back. People who have registered already will receive an email with directions. Please bring a bottle of water and arrive at least ten minutes before the first session. A reminder that the workshop is in room ",
+    "expectedStart": "Cedar"
+  },
+  {
+    "id": "editor_43",
+    "prefix": "The workshop is in room Maple. A reminder that the workshop is in room "
+  },
+  {
+    "id": "editor_44",
+    "prefix": "The workshop is in room Cedar. A reminder that the workshop is in room "
+  },
+  {
+    "id": "editor_47",
+    "prefix": "I can confirm that I'm avail",
+    "expectedStart": "able"
+  },
+  {
+    "id": "editor_48",
+    "prefix": "Just checking you're availa",
+    "expectedStart": "ble"
+  },
+  {
+    "id": "editor_49",
+    "prefix": "Let me know when you're availab",
+    "expectedStart": "le"
+  },
+  {
+    "id": "editor_50",
+    "prefix": "do you have any recomme"
+  },
+  {
+    "id": "editor_51",
+    "prefix": "the main thing i wanted to ask was wheth"
+  },
+  {
+    "id": "editor_52",
+    "prefix": "could you update the readme and pu"
+  },
+  {
+    "id": "editor_53",
+    "prefix": "please run the tests and make sure "
+  },
+  {
+    "id": "editor_54",
+    "prefix": "When the user hits Cmd+W, the settings window should "
+  },
+  {
+    "id": "editor_55",
+    "prefix": "we're meeting in 15 mins, can you grab a "
+  },
+  {
+    "id": "editor_56",
+    "prefix": "It's fixed in version 1.4.2. Please upgrade to version ",
+    "expectedStart": "1.4.2"
+  },
+  {
+    "id": "editor_57",
+    "prefix": "Could you introduce me to someone at OpenAI"
+  },
+  {
+    "id": "editor_58",
+    "prefix": "I just opened a pull request on GitHub"
+  },
+  {
+    "id": "editor_59",
+    "prefix": "Please add the link to our Notion"
+  },
+  {
+    "id": "editor_60",
+    "prefix": "Thanks for your help."
   }
 ]

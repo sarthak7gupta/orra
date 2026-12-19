@@ -293,9 +293,8 @@ public enum AccessibilityBridge {
            CFGetTypeID(rangeRef) == AXValueGetTypeID() {
             var selectedRange = CFRange(location: 0, length: 0)
             let axRangeVal = unsafeDowncast(rangeRef, to: AXValue.self)
-            if AXValueGetValue(axRangeVal, .cfRange, &selectedRange),
-               selectedRange.length == 0,
-               selectedRange.location > 0 {
+            if AXValueGetValue(axRangeVal, .cfRange, &selectedRange) {
+                guard selectedRange.length == 0, selectedRange.location > 0 else { return nil }
                 let caretLoc = selectedRange.location
                 let prefixStart = max(0, caretLoc - maxPrefix)
                 let prefixLen = caretLoc - prefixStart
@@ -323,8 +322,8 @@ public enum AccessibilityBridge {
 
         // Chromium / Electron / WebKit fallback: try reading real text before the caret via AXTextMarker
         // before falling back to the local typedBuffer so edits to existing paragraphs have full context.
-        if let markerPrefix = readTextMarkerPrefix(from: element, maxPrefix: maxPrefix),
-           !markerPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let markerPrefix = readTextMarkerPrefix(from: element, maxPrefix: maxPrefix) {
+            guard !markerPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             let markerCaretRect = readCaretRect(from: element, caretLocation: nil)
             return TextFieldCursorContext(
                 prefix: markerPrefix,
@@ -393,7 +392,7 @@ public enum AccessibilityBridge {
                 ) == .success,
                    let selectedStr = selectedStrRef as? String,
                    !selectedStr.isEmpty {
-                    return nil
+                    return "" // Explicit selection. Suppress typed-buffer fallback.
                 }
 
                 var caretMarkerRef: CFTypeRef?

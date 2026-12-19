@@ -634,7 +634,12 @@ private struct AutocompleteTab: View {
                 Toggle("Enable inline Tab autocomplete", isOn: $controller.settings.autocomplete.enabled)
                     .onChange(of: controller.settings.autocomplete.enabled) { _, _ in controller.persistSettings() }
 
-                Text("Sends up to 500 characters before and 200 characters after your cursor to \(controller.settings.autocomplete.provider.displayName) when you pause typing. Auto-disabled in IDEs (Cursor, Xcode, VS Code, JetBrains), terminals, and password fields/managers. Requires Accessibility for active Tab consumption.")
+                Text(controller.settings.autocomplete.usesLocalBaseModel
+                     ? "Qwen uses up to 14,000 characters before the cursor and 200 after it, within its on-device context window. Your draft stays on this Mac."
+                     : "Sends up to 500 characters before and 200 after the cursor to \(controller.settings.autocomplete.provider.displayName) when you pause typing.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Skips supported IDEs, terminals, password managers and secure fields. Requires Accessibility for Tab acceptance.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -647,24 +652,31 @@ private struct AutocompleteTab: View {
 
                 Picker("Prediction Length", selection: $controller.settings.autocomplete.predictionLength) {
                     ForEach(AutocompletePredictionLength.allCases) { length in
-                        Text(length.displayName).tag(length)
+                        Text(controller.settings.autocomplete.usesLocalBaseModel && length == .medium
+                             ? "Medium (up to 7 words)" : length.displayName).tag(length)
                     }
                 }
                 .onChange(of: controller.settings.autocomplete.predictionLength) { _, _ in controller.persistSettings() }
 
-                HStack {
-                    Text("Pause Debounce: \(controller.settings.autocomplete.debounceMilliseconds) ms")
-                    Slider(
-                        value: Binding(
-                            get: { Double(controller.settings.autocomplete.debounceMilliseconds) },
-                            set: {
-                                controller.settings.autocomplete.debounceMilliseconds = Int($0)
-                                controller.persistSettings()
-                            }
-                        ),
-                        in: 150...800,
-                        step: 25
-                    )
+                if controller.settings.autocomplete.usesLocalBaseModel {
+                    Toggle("Predict while typing", isOn: $controller.settings.autocomplete.predictWhileTyping)
+                        .onChange(of: controller.settings.autocomplete.predictWhileTyping) { _, _ in controller.persistSettings() }
+                }
+                if !controller.settings.autocomplete.predictsAhead {
+                    HStack {
+                        Text("Pause Debounce: \(controller.settings.autocomplete.debounceMilliseconds) ms")
+                        Slider(
+                            value: Binding(
+                                get: { Double(controller.settings.autocomplete.debounceMilliseconds) },
+                                set: {
+                                    controller.settings.autocomplete.debounceMilliseconds = Int($0)
+                                    controller.persistSettings()
+                                }
+                            ),
+                            in: 150...800,
+                            step: 25
+                        )
+                    }
                 }
             }
 

@@ -61,6 +61,9 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         }
     }
 
+    // The warm completion server is separate from the shared command-line runtime.
+    var engines: [String] { isBaseCompletionModel ? [engine, "llama-server"] : [engine] }
+
     public var engine: String {
         switch self {
         case .whisper: "whisper-cli"
@@ -195,13 +198,13 @@ extension LocalModelManager {
             }
             return asset
         }
-        let engineBytes = hasEngine(model) ? 0 : catalog?.files[model.engine]?.size ?? 0
+        let engineBytes = engineSize(model) ?? 0
         let total = assets.reduce(engineBytes) { $0 + $1.size }
         if engineBytes > 0 { progress(.downloading(received: 0, total: total)) }
+        defer { removeUnusedEngine(model) }
         let changed = try await ensureEngine(model) { bytes in
             progress(.downloading(received: min(bytes, engineBytes), total: total))
         }
-        defer { removeUnusedEngine(model) }
         try Task.checkCancellation()
         if installed(model) {
             progress(.verifying)

@@ -35,22 +35,32 @@ struct EngineCatalog: Sendable {
 
 extension LocalModelManager {
     func engineURL(_ model: ManagedModel) -> URL {
-        modelsDirectory.appendingPathComponent(".engines").appendingPathComponent(model.engine)
+        engineURL(named: model.engine)
     }
 
-    public func engineSize(_ model: ManagedModel) -> Int64? { catalog?.files[model.engine]?.size }
+    func engineURL(named name: String) -> URL {
+        modelsDirectory.appendingPathComponent(".engines").appendingPathComponent(name)
+    }
+
+    public func engineSize(_ model: ManagedModel) -> Int64? {
+        guard let catalog else { return nil }
+        return model.engines.filter { !hasEngine(named: $0) }.compactMap { catalog.files[$0]?.size }.reduce(0, +)
+    }
 
     public func hasEngine(_ model: ManagedModel) -> Bool {
-        guard let pin = catalog?.files[model.engine] else { return false }
-        let path = engineURL(model).path
+        model.engines.allSatisfy { hasEngine(named: $0) }
+    }
+
+    private func hasEngine(named name: String) -> Bool {
+        guard let pin = catalog?.files[name] else { return false }
+        let path = engineURL(named: name).path
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         return attrs?[.type] as? FileAttributeType == .typeRegular &&
             (attrs?[.size] as? NSNumber)?.int64Value == pin.size && FileManager.default.isExecutableFile(atPath: path)
     }
 
     func verifiedEngine(_ model: ManagedModel) throws -> URL {
-        let url = engineURL(model)
-        guard hasEngine(model), let pin = catalog?.files[model.engine], (try? pin.matches(url)) == true else {
+        guard let url = verifiedEngine(named: model.engine) else {
             throw OrraError.localRuntimeMissing("Choose Update in Local Models to install or repair \(model.engine).")
         }
         return url
@@ -58,7 +68,7 @@ extension LocalModelManager {
 
     func verifiedEngine(named name: String) -> URL? {
         guard let pin = catalog?.files[name] else { return nil }
-        let url = modelsDirectory.appendingPathComponent(".engines").appendingPathComponent(name)
+        let url = engineURL(named: name)
         guard FileManager.default.isExecutableFile(atPath: url.path),
               (try? pin.matches(url)) == true else {
             return nil
@@ -67,12 +77,22 @@ extension LocalModelManager {
     }
 
     func ensureEngine(_ model: ManagedModel, progress: @escaping @Sendable (Int64) -> Void) async throws -> Bool {
-        guard let catalog, let pin = catalog.files[model.engine] else {
-            throw OrraError.localRuntimeMissing("Open the packaged Orra.app to install local engines.")
+        var completed: Int64 = 0
+        for name in model.engines where verifiedEngine(named: name) == nil {
+            guard let catalog, let pin = catalog.files[name] else {
+                throw OrraError.localRuntimeMissing("Open the packaged Orra.app to install local engines.")
+            }
+            let offset = completed
+            try await installEngine(model, name: name, catalog: catalog, pin: pin) { progress(offset + $0) }
+            completed += pin.size
         }
-        if (try? verifiedEngine(model)) != nil { return false }
+        return completed > 0
+    }
+
+    private func installEngine(_ model: ManagedModel, name: String, catalog: EngineCatalog,
+                               pin: EngineCatalog.Asset, progress: @escaping @Sendable (Int64) -> Void) async throws {
         let fm = FileManager.default
-        let target = engineURL(model)
+        let target = engineURL(named: name)
         let directory = target.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try fm.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory else {
@@ -80,35 +100,35 @@ extension LocalModelManager {
         }
         let stage = directory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: stage) }
-        let source = catalog.source.appendingPathComponent(model.engine)
+        let source = catalog.source.appendingPathComponent(name)
         if source.isFileURL {
             try fm.copyItem(at: source, to: stage)
         } else {
             let (temp, response) = try await downloadAsset(from: source, model: model, report: progress)
             defer { try? fm.removeItem(at: temp) }
             guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.scheme == "https" else {
-                throw OrraError.networkError("Cannot download \(model.engine) from the Orra release.")
+                throw OrraError.networkError("Cannot download \(name) from the Orra release.")
             }
             try fm.moveItem(at: temp, to: stage)
         }
         try Task.checkCancellation()
         guard try pin.matches(stage) else {
-            throw OrraError.networkError("Could not verify \(model.engine). Installation stopped.")
+            throw OrraError.networkError("Could not verify \(name). Installation stopped.")
         }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stage.path)
         try Task.checkCancellation()
         guard rename(stage.path, target.path) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        return true
     }
 
     func removeUnusedEngine(_ model: ManagedModel) {
-        guard !ManagedModel.all.contains(where: { $0.engine == model.engine && installed($0) }) else { return }
-        // Only unlink the known helper, never recursively remove a directory.
-        let url = engineURL(model)
-        if (try? FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.type] as? FileAttributeType) == .typeDirectory {
-            _ = unlink(url.path)
+        for name in model.engines {
+            guard !ManagedModel.all.contains(where: { $0.engines.contains(name) && installed($0) }) else { continue }
+            let url = engineURL(named: name)
+            if (try? FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.type] as? FileAttributeType) == .typeDirectory {
+                _ = unlink(url.path)
+            }
         }
     }
 }

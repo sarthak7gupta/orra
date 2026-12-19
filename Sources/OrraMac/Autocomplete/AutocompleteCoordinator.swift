@@ -39,7 +39,7 @@ public struct TypingKeyEvent: Sendable {
 
 /// Coordinates debounced, PID- and caret-verified context-aware Tab autocomplete.
 /// - Offloads AX cursor-context reads off `@MainActor` so typing is never stalled.
-/// - Cancels immediately on next keystroke, navigation/shortcut key, mouse click, scroll, app switch, dictation, sleep, or lock.
+/// - Reconciles local predictions with subsequent typing. Navigation and focus changes invalidate all work.
 /// - Hard-skips IDEs, terminals, password managers, and `AXSecureTextField`.
 @MainActor
 public final class AutocompleteCoordinator {
@@ -51,6 +51,7 @@ public final class AutocompleteCoordinator {
         var caretLocation: Int
         var caretRectAX: CGRect?
         let fieldRectAX: CGRect?
+        let hasFollowingText: Bool
     }
 
     private let overlay = GhostSuggestionController()
@@ -62,6 +63,9 @@ public final class AutocompleteCoordinator {
     private var debounceTask: Task<Void, Never>?
     private var requestTask: Task<Void, Never>?
     private var generation: UInt64 = 0
+    private var appended = ""
+    private var alignmentTask: Task<Void, Never>?
+
 
     public var settingsProvider: (() -> OrraSettings)?
     public var isDictatingProvider: (() -> Bool)?
@@ -81,7 +85,7 @@ public final class AutocompleteCoordinator {
         guard let settings = settingsProvider?(),
               settings.autocomplete.enabled,
               !(isDictatingProvider?() ?? false) else {
-            if activeSuggestion != nil { dismiss() }
+            dismissIfActive()
             return false
         }
 
@@ -96,21 +100,24 @@ public final class AutocompleteCoordinator {
                 let expectedCaret = suggestion.caretLocation
                 typedBuffer.append(chunk)
                 if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
-                onSuggestionAccepted?(chunk)
 
                 let preserve = settings.preserveClipboard
                 let targetPID = suggestion.targetPID
                 let targetBundleID = suggestion.targetBundleID
                 let elementBox = suggestion.elementBox
-                DispatchQueue.main.async {
-                    _ = AccessibilityBridge.insertAutocomplete(
+                DispatchQueue.main.async { [weak self] in
+                    guard AccessibilityBridge.insertAutocomplete(
                         chunk,
                         expectedTargetPID: targetPID,
                         expectedBundleID: targetBundleID,
                         expectedElement: elementBox,
                         expectedCaretLocation: expectedCaret,
                         preserveClipboard: preserve
-                    )
+                    ) else {
+                        self?.dismiss()
+                        return
+                    }
+                    self?.onSuggestionAccepted?(chunk)
                 }
 
                 if remaining.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -121,21 +128,7 @@ public final class AutocompleteCoordinator {
                     if suggestion.caretLocation >= 0 {
                         suggestion.caretLocation += chunk.utf16.count
                     }
-                    if var rect = suggestion.caretRectAX {
-                        let fontSize: CGFloat = (rect.height >= 12 && rect.height <= 32)
-                            ? min(18, max(13, round(rect.height * 0.74 * 2) / 2))
-                            : 14.5
-                        let advance = (chunk as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize)]).width
-                        rect.origin.x += advance
-                        suggestion.caretRectAX = rect
-                    }
-                    activeSuggestion = suggestion
-                    overlay.show(
-                        suggestion: suggestion.text,
-                        acceptKey: settings.autocomplete.acceptKey,
-                        caretRectAX: suggestion.caretRectAX,
-                        fieldRectAX: suggestion.fieldRectAX
-                    )
+                    advance(suggestion, by: chunk, key: settings.autocomplete.acceptKey)
                 }
                 return true
             }
@@ -158,13 +151,7 @@ public final class AutocompleteCoordinator {
                     dismiss(clearBuffer: false)
                     scheduleDebouncedCompletion(settings: settings)
                 } else {
-                    activeSuggestion = suggestion
-                    overlay.show(
-                        suggestion: suggestion.text,
-                        acceptKey: settings.autocomplete.acceptKey,
-                        caretRectAX: suggestion.caretRectAX,
-                        fieldRectAX: suggestion.fieldRectAX
-                    )
+                    advance(suggestion, by: event.characters, key: settings.autocomplete.acceptKey)
                 }
                 return false
             }
@@ -202,7 +189,12 @@ public final class AutocompleteCoordinator {
             }
         }
 
-        scheduleDebouncedCompletion(settings: settings)
+        if settings.autocomplete.predictsAhead, requestTask != nil,
+           event.keyCode != Int64(kVK_Delete), !event.characters.isEmpty, appended.count < 32 {
+            appended += event.characters
+        } else {
+            scheduleDebouncedCompletion(settings: settings)
+        }
         return false
     }
 
@@ -218,6 +210,9 @@ public final class AutocompleteCoordinator {
         debounceTask = nil
         requestTask?.cancel()
         requestTask = nil
+        alignmentTask?.cancel()
+        alignmentTask = nil
+        appended = ""
         activeSuggestion = nil
         if clearBuffer {
             typedBuffer = ""
@@ -225,125 +220,116 @@ public final class AutocompleteCoordinator {
         overlay.hide()
     }
 
-    private func scheduleDebouncedCompletion(settings: OrraSettings) {
-        generation &+= 1
-        let activeGen = generation
-        debounceTask?.cancel()
-        requestTask?.cancel()
+    private func display(_ suggestion: ActiveSuggestion, key: AutocompleteAcceptKey) {
+        activeSuggestion = suggestion
+        overlay.show(
+            suggestion: suggestion.text, acceptKey: key, caretRectAX: suggestion.caretRectAX,
+            fieldRectAX: suggestion.fieldRectAX, hasFollowingText: suggestion.hasFollowingText
+        )
+    }
 
-        let delayMs = settings.autocomplete.debounceMilliseconds
-
-        debounceTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(delayMs))
-            guard let self, !Task.isCancelled, self.generation == activeGen else { return }
-            guard !(self.isDictatingProvider?() ?? false) else { return }
-            self.triggerCompletion(generation: activeGen)
+    private func advance(_ next: ActiveSuggestion, by text: String, key: AutocompleteAcceptKey) {
+        var moved = next
+        if var rect = moved.caretRectAX {
+            let size = GhostSuggestionController.fontSize(at: rect)
+            rect.origin.x += (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width
+            moved.caretRectAX = rect
+        }
+        display(moved, key: key)
+        alignmentTask?.cancel()
+        alignmentTask = Task { [weak self] in
+            // The host updates its accessibility tree after processing the key or paste.
+            try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled, let self else { return }
+            let cursor = await self.readCursor(pid: next.targetPID, limit: 80)
+            guard !Task.isCancelled, var current = self.activeSuggestion else { return }
+            guard let cursor, next.elementBox.matches(cursor.elementBox.element),
+                  cursor.caretLocation == next.caretLocation,
+                  AutocompleteEngine.fitSuggestion(current.text, prefix: cursor.prefix, suffix: cursor.suffix) == current.text else {
+                self.dismiss()
+                return
+            }
+            current.caretRectAX = cursor.caretRectAX ?? current.caretRectAX
+            self.display(current, key: key)
         }
     }
 
-    private func triggerCompletion(generation activeGen: UInt64) {
-        guard let settings = settingsProvider?(), settings.autocomplete.enabled else { return }
-        let target = AccessibilityBridge.captureFrontmostTarget()
+    private func readCursor(pid: pid_t, limit: Int) async -> TextFieldCursorContext? {
+        let fallback = typedBufferPID == pid ? typedBuffer : nil
+        return await Task.detached(priority: .userInitiated) {
+            AccessibilityBridge.readCursorContext(expectedPID: pid, maxPrefix: limit, fallbackPrefix: fallback)
+        }.value
+    }
 
-        guard AutocompleteEngine.isAppAllowed(
-            bundleID: target.bundleID,
-            autocompleteSettings: settings.autocomplete,
-            userExcludedBundleIDs: settings.excludedBundleIDs
-        ), let pid = target.pid else {
-            return
+    private func scheduleDebouncedCompletion(settings: OrraSettings) {
+        generation &+= 1
+        let id = generation
+        debounceTask?.cancel()
+        requestTask?.cancel()
+        requestTask = nil
+        appended = ""
+        let delay = settings.autocomplete.predictsAhead ? 20 : settings.autocomplete.debounceMilliseconds
+        debounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard let self, !Task.isCancelled, self.generation == id,
+                  !(self.isDictatingProvider?() ?? false) else { return }
+            self.debounceTask = nil
+            self.requestTask = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                await self.predict(settings: settings)
+                guard self.generation == id else { return }
+                self.requestTask = nil
+                // Coalesce keystrokes into one fresh request if the user diverged.
+                if !self.appended.isEmpty && self.activeSuggestion == nil,
+                   let latest = self.settingsProvider?(), latest.autocomplete.enabled {
+                    self.scheduleDebouncedCompletion(settings: latest)
+                }
+            }
         }
+    }
 
-        let autoSettings = settings.autocomplete
-        let excludedBundles = settings.excludedBundleIDs
-        let effectiveStyle = AppContextResolver.resolveStyle(
-            defaultStyle: settings.style,
-            appAwareEnabled: settings.appAwareStylesEnabled,
-            customRules: settings.appStyleRules,
-            bundleID: target.bundleID,
-            appName: target.appName
+    private func predict(settings: OrraSettings) async {
+        let target = AccessibilityBridge.captureFrontmostTarget()
+        let auto = settings.autocomplete
+        guard let pid = target.pid, AutocompleteEngine.isAppAllowed(
+            bundleID: target.bundleID, autocompleteSettings: auto, userExcludedBundleIDs: settings.excludedBundleIDs
+        ) else { typedBuffer = ""; return }
+        guard let seed = await readCursor(pid: pid, limit: auto.prefixLimit),
+              !Task.isCancelled, appended.isEmpty,
+              AutocompleteEngine.shouldTrigger(bundleID: target.bundleID, prefix: seed.prefix,
+                autocompleteSettings: auto, userExcludedBundleIDs: settings.excludedBundleIDs),
+              AutocompleteEngine.canComplete(prefix: seed.prefix, suffix: seed.suffix)
+        else { return }
+        let style = AppContextResolver.resolveStyle(
+            defaultStyle: settings.style, appAwareEnabled: settings.appAwareStylesEnabled,
+            customRules: settings.appStyleRules, bundleID: target.bundleID, appName: target.appName
         )
         let keychain = self.keychain
-        let fallbackPrefix = self.typedBufferPID == pid ? self.typedBuffer : nil
-
-        requestTask?.cancel()
-        requestTask = Task { @MainActor [weak self] in
-            // Offload AX cursor reads & Keychain lookup off @MainActor so the CGEventTap never stalls.
-            let fetched: (TextFieldCursorContext, LLMProvider)? = await Task.detached(priority: .userInitiated) {
-                guard let cursorCtx = AccessibilityBridge.readCursorContext(
-                    expectedPID: pid,
-                    fallbackPrefix: fallbackPrefix
-                ) else {
-                    return nil
-                }
-                guard AutocompleteEngine.shouldTrigger(
-                    bundleID: target.bundleID,
-                    prefix: cursorCtx.prefix,
-                    autocompleteSettings: autoSettings,
-                    userExcludedBundleIDs: excludedBundles
-                ) else {
-                    return nil
-                }
-                guard let llm = try? AutocompleteEngine.makeProvider(settings: autoSettings, secrets: keychain) else {
-                    return nil
-                }
-                return (cursorCtx, llm)
-            }.value
-
-            guard let self, !Task.isCancelled, self.generation == activeGen else { return }
-            guard let (cursorCtx, llm) = fetched else { return }
-
-            // Determine if the user is mid-word (trailing token isn't a valid complete word) so
-            // base-model GBNF forces finishing that word before inserting a space.
-            let forceCompleteWord: Bool
-            if let (_, partial) = AutocompleteEngine.splitTrailingPartialWord(cursorCtx.prefix) {
-                let misspelled = NSSpellChecker.shared.checkSpelling(of: partial, startingAt: 0)
-                forceCompleteWord = misspelled.location != NSNotFound
-            } else {
-                forceCompleteWord = false
-            }
-
-            let prompt = AutocompleteEngine.buildPrompt(
-                prefix: cursorCtx.prefix,
-                suffix: cursorCtx.suffix,
-                appName: target.appName,
-                windowTitle: cursorCtx.windowTitle,
-                style: effectiveStyle,
-                predictionLength: autoSettings.predictionLength,
-                forceCompleteTrailingWord: forceCompleteWord
-            )
-
-            do {
-                let raw = try await llm.complete(prompt: prompt)
-                guard !Task.isCancelled, self.generation == activeGen else { return }
-                guard !(self.isDictatingProvider?() ?? false) else { return }
-                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-
-                guard let cleaned = AutocompleteEngine.sanitizeSuggestion(
-                    raw,
-                    prefix: cursorCtx.prefix,
-                    predictionLength: autoSettings.predictionLength
-                ) else {
-                    return
-                }
-
-                self.activeSuggestion = ActiveSuggestion(
-                    text: cleaned,
-                    targetPID: pid,
-                    targetBundleID: target.bundleID,
-                    elementBox: cursorCtx.elementBox,
-                    caretLocation: cursorCtx.caretLocation,
-                    caretRectAX: cursorCtx.caretRectAX,
-                    fieldRectAX: cursorCtx.fieldRectAX
-                )
-                self.overlay.show(
-                    suggestion: cleaned,
-                    acceptKey: autoSettings.acceptKey,
-                    caretRectAX: cursorCtx.caretRectAX,
-                    fieldRectAX: cursorCtx.fieldRectAX
-                )
-            } catch {
-                // Autocomplete is opportunistic; never disturb the user with error popups while typing.
-            }
-        }
+        let provider = await Task.detached(priority: .userInitiated) {
+            try? AutocompleteEngine.makeProvider(settings: auto, secrets: keychain)
+        }.value
+        guard !Task.isCancelled, let provider else { return }
+        let prompt = AutocompleteEngine.buildPrompt(
+            prefix: seed.prefix, suffix: seed.suffix, appName: target.appName, windowTitle: seed.windowTitle,
+            style: style, predictionLength: auto.predictionLength, localBaseModel: auto.usesLocalBaseModel
+        )
+        guard let raw = try? await provider.complete(prompt: prompt), !Task.isCancelled,
+              let text = AutocompleteEngine.sanitizeSuggestion(raw, prefix: seed.prefix, predictionLength: auto.predictionLength)
+        else { return }
+        let extra = appended
+        guard let cursor = await readCursor(pid: pid, limit: auto.prefixLimit), !Task.isCancelled,
+              extra == appended, settingsProvider?().autocomplete == auto, !(isDictatingProvider?() ?? false),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              seed.elementBox.matches(cursor.elementBox.element), seed.suffix == cursor.suffix,
+              seed.caretLocation < 0 || cursor.caretLocation == seed.caretLocation + extra.utf16.count,
+              let tail = AutocompleteEngine.remainingPrediction(text, prefix: seed.prefix, currentPrefix: cursor.prefix, appended: extra),
+              let fitted = WordCompletion.finish(tail, prefix: cursor.prefix, suffix: cursor.suffix, localBaseModel: auto.usesLocalBaseModel)
+        else { return }
+        display(ActiveSuggestion(
+            text: fitted, targetPID: pid, targetBundleID: target.bundleID, elementBox: cursor.elementBox,
+            caretLocation: cursor.caretLocation, caretRectAX: cursor.caretRectAX,
+            fieldRectAX: cursor.fieldRectAX,
+            hasFollowingText: !cursor.suffix.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces).isEmpty
+        ), key: auto.acceptKey)
     }
 }

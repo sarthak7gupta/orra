@@ -1,173 +1,170 @@
 import Foundation
 import os
 
-/// Manages a warm, localhost-only `llama-server` process for ultra-low-latency (~60–150 ms)
-/// inline Tab autocomplete with KV-cache prompt reuse and GBNF prefix-grammar BPE healing.
+/// One authenticated loopback worker. The signed executable is verified on every launch.
 public actor LlamaServerClient {
     public static let shared = LlamaServerClient()
 
     private var process: Process?
-    private var port: Int = 0
-    private var apiKey: String = ""
+    private var port = 0
+    private var apiKey = ""
     private var loadedModelPath: String?
-    private var lastUsedAt: Date = .distantPast
+    private var installation: [Date]?
+    private var ready = false
     private var idleTask: Task<Void, Never>?
+    private static let contextSize = 4096
 
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
+        config.urlCache = nil
+        config.httpShouldSetCookies = false
         return URLSession(configuration: config)
     }()
 
-    /// Keeps a reference for synchronous termination on app exit.
     private static let activeProcess = OSAllocatedUnfairLock<Process?>(initialState: nil)
 
     public static func shutdownSync() {
         let proc = activeProcess.withLock { p -> Process? in
-            let current = p
-            p = nil
-            return current
+            defer { p = nil }
+            return p
         }
-        if let proc, proc.isRunning {
-            proc.terminate()
-        }
+        if let proc, proc.isRunning { proc.terminate() }
     }
 
     public func shutdown() {
         idleTask?.cancel()
-        idleTask = nil
-        if let proc = process, proc.isRunning {
-            proc.terminate()
-        }
+        if let process, process.isRunning { process.terminate() }
         process = nil
         loadedModelPath = nil
+        ready = false
         port = 0
+        apiKey = ""
         Self.activeProcess.withLock { $0 = nil }
     }
 
-    public func complete(
-        serverExecutable: URL,
-        modelPath: String,
-        prompt: String,
-        grammar: String?,
-        maxTokens: Int,
-        stop: [String]
-    ) async throws -> String {
-        try await ensureRunning(serverExecutable: serverExecutable, modelPath: modelPath)
-        lastUsedAt = Date()
-        scheduleIdleShutdown()
-
-        guard let url = URL(string: "http://127.0.0.1:\(port)/completion") else {
-            throw OrraError.localRuntimeMissing("Invalid local autocomplete server URL.")
+    private func request(_ path: String, body: some Encodable) throws -> URLRequest {
+        guard process?.isRunning == true, ready,
+              let url = URL(string: "http://127.0.0.1:\(port)/\(path)") else {
+            throw OrraError.localRuntimeMissing("Local autocomplete server unavailable.")
         }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        req.httpBody = try JSONEncoder().encode(body)
+        return req
+    }
 
-        struct RequestBody: Encodable {
-            let prompt: String
-            let n_predict: Int
-            let temperature: Double
-            let repeat_penalty: Double
-            let cache_prompt: Bool
-            let stop: [String]
-            let grammar: String?
+    private struct Body<P: Encodable>: Encodable {
+        let prompt: P
+        let n_predict: Int
+        let grammar: String
+        let temperature = 0.0
+        // A penalty on the prompt makes repeating a name, date or version less likely.
+        let repeat_penalty = 1.0
+        let cache_prompt = true
+        let stream = true
+        let stop = BaseCompletion.stop
+    }
+
+    func complete(_ input: BaseCompletion, manager: LocalModelManager, modelPath: String) async throws -> String? {
+        try Task.checkCancellation()
+        guard let worker = try await ensureRunning(manager: manager, modelPath: modelPath) else { return nil }
+        let budget = Self.contextSize - input.maxTokens - 8
+        let req: URLRequest
+        if input.prompt.utf8.count <= budget {
+            req = try request("completion", body: Body(prompt: input.prompt, n_predict: input.maxTokens, grammar: input.grammar))
+        } else {
+            // Only long drafts need a tokenizer round trip. Keep the real tail even for multi-byte scripts.
+            struct TokenInput: Encodable {
+                let content: String
+                let add_special = false
+                let parse_special = false
+            }
+            struct Tokens: Decodable { let tokens: [Int] }
+            let tokenize = try request("tokenize", body: TokenInput(content: input.prompt))
+            let (data, response) = try await session.data(for: tokenize)
+            guard process === worker, (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw OrraError.localRuntimeMissing("Local tokenization failed.")
+            }
+            let tokens = try JSONDecoder().decode(Tokens.self, from: data).tokens
+            req = try request("completion", body: Body(prompt: tokens.suffix(budget), n_predict: input.maxTokens, grammar: input.grammar))
         }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(
-            RequestBody(
-                prompt: prompt,
-                n_predict: maxTokens,
-                temperature: 0.0,
-                repeat_penalty: 1.1,
-                cache_prompt: true,
-                stop: stop,
-                grammar: grammar
-            )
-        )
-
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        try Task.checkCancellation()
+        struct Chunk: Decodable {
+            let content: String
+            let stop: Bool
+            let stop_type: String?
+        }
+        let (bytes, response) = try await session.bytes(for: req)
+        defer { bytes.task.cancel() }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw OrraError.localRuntimeMissing("Local autocomplete server returned an error.")
         }
-
-        struct ResponseBody: Decodable {
-            let content: String
-        }
-        let decoded = try JSONDecoder().decode(ResponseBody.self, from: data)
-        return decoded.content
-    }
-
-    private func ensureRunning(serverExecutable: URL, modelPath: String) async throws {
-        if let proc = process, proc.isRunning, loadedModelPath == modelPath, port > 0 {
-            return
-        }
-        shutdown()
-
-        let chosenPort = Int.random(in: 49200...59900)
-        let key = UUID().uuidString
-
-        let proc = Process()
-        proc.executableURL = serverExecutable
-        proc.arguments = [
-            "-m", modelPath,
-            "--host", "127.0.0.1",
-            "--port", String(chosenPort),
-            "--api-key", key,
-            "--no-webui",
-            "-c", "2048",
-            "-ngl", "99",
-            "-np", "1",
-            "--cache-ram", "256"
-        ]
-        proc.standardInput = FileHandle.nullDevice
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-
-        try proc.run()
-        self.process = proc
-        self.port = chosenPort
-        self.apiKey = key
-        self.loadedModelPath = modelPath
-        Self.activeProcess.withLock { $0 = proc }
-
-        // Poll /health on localhost until the model finishes loading into Metal (~1s).
-        let healthURL = URL(string: "http://127.0.0.1:\(chosenPort)/health")!
-        let deadline = Date().addingTimeInterval(15)
-        while Date() < deadline {
+        var output = ""
+        let decoder = JSONDecoder()
+        for try await line in bytes.lines where line.hasPrefix("data:") {
             try Task.checkCancellation()
-            guard proc.isRunning else {
-                shutdown()
-                throw OrraError.localRuntimeMissing("Local autocomplete server exited unexpectedly.")
+            guard process === worker else { throw CancellationError() }
+            let chunk = try decoder.decode(Chunk.self, from: Data(line.dropFirst(5).utf8))
+            output += chunk.content
+            if chunk.stop || input.finished(output) {
+                return try input.continuation(output, hitLimit: chunk.stop_type == "limit")
             }
-            var req = URLRequest(url: healthURL)
-            req.timeoutInterval = 1
-            if let (_, resp) = try? await session.data(for: req),
-               let http = resp as? HTTPURLResponse,
-               http.statusCode == 200 {
-                return
-            }
-            try await Task.sleep(for: .milliseconds(60))
         }
-
-        shutdown()
-        throw OrraError.localRuntimeMissing("Local autocomplete server timed out while loading.")
+        throw OrraError.decodingError("Incomplete autocomplete stream.")
     }
 
-    private func scheduleIdleShutdown() {
+    private func ensureRunning(manager: LocalModelManager, modelPath: String) async throws -> Process? {
+        let dates = manager.installationDates(.qwen35Base)
+        if process?.isRunning != true || loadedModelPath != modelPath || dates != installation {
+            shutdown()
+            guard let executable = manager.verifiedEngine(named: "llama-server") else { return nil }
+            let proc = Process()
+            port = Int.random(in: 49200...59900)
+            apiKey = UUID().uuidString
+            proc.executableURL = executable
+            proc.arguments = [
+                "-m", modelPath, "--host", "127.0.0.1", "--port", String(port),
+                "--api-key", apiKey, "--no-webui", "-c", String(Self.contextSize),
+                "-ngl", "99", "-np", "1", "--cache-ram", "256"
+            ]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+            process = proc
+            loadedModelPath = modelPath
+            installation = dates
+            Self.activeProcess.withLock { $0 = proc }
+        }
+        guard let worker = process else { return nil }
         idleTask?.cancel()
         idleTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(600))
-            guard let self, !Task.isCancelled else { return }
-            await self.shutdownIfIdle()
+            do { try await Task.sleep(for: .seconds(600)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await self?.shutdown()
         }
-    }
 
-    private func shutdownIfIdle() {
-        if Date().timeIntervalSince(lastUsedAt) >= 590 {
-            shutdown()
+        // A cancelled first prediction leaves a warming process. Later requests must
+        // still wait for readiness, and cannot tear down a replacement process.
+        guard !ready else { return worker }
+        var health = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/health")!)
+        health.timeoutInterval = 1
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline && worker.isRunning {
+            try Task.checkCancellation()
+            guard process === worker else { throw CancellationError() }
+            if let (_, response) = try? await session.data(for: health),
+               (response as? HTTPURLResponse)?.statusCode == 200, process === worker {
+                ready = true
+                return worker
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
+        if process === worker { shutdown() }
+        throw OrraError.localRuntimeMissing("Local autocomplete server failed to load.")
     }
 }

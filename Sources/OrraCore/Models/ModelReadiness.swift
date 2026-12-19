@@ -60,7 +60,11 @@ public enum ModelProbe: Hashable, Sendable {
             guard let llm = try ProviderFactory.makeLLM(settings: settings, secrets: secrets, session: session, modelManager: manager) else {
                 throw OrraError.localModelMissing(model)
             }
-            let reply = try await llm.complete(prompt: PromptPair(system: "Answer in one word.", user: "Reply with OK."))
+            // Also warms the real local completion runtime before the first keystroke.
+            let prompt = managed == .qwen35Base
+                ? AutocompleteEngine.buildPrompt(prefix: "Thank you for your ", suffix: "", appName: nil, style: .clean, predictionLength: .short)
+                : PromptPair(system: "Answer in one word.", user: "Reply with OK.")
+            let reply = try await llm.complete(prompt: prompt)
             guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw OrraError.decodingError("The model returned no text.")
             }
@@ -89,7 +93,7 @@ extension LocalModelManager {
     /// A replaced model or engine invalidates the previous load test, even at the same path.
     public func installationDates(_ model: ManagedModel) -> [Date]? {
         guard installed(model), hasEngine(model) else { return nil }
-        let urls = model.files.map { file($0, for: model) } + [engineURL(model)]
+        let urls = model.files.map { file($0, for: model) } + model.engines.map { engineURL(named: $0) }
         return try? urls.map { url in
             let values = try url.resourceValues(forKeys: [.contentModificationDateKey, .attributeModificationDateKey])
             return max(values.contentModificationDate ?? .distantPast, values.attributeModificationDate ?? .distantPast)
