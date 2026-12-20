@@ -51,8 +51,8 @@ public final class FloatingPillController {
         switch state {
         case .error, .notice:
             targetWidth = 320
-        case .listening(handsFree: true, _):
-            targetWidth = 260
+        case .listening:
+            targetWidth = 280
         default:
             targetWidth = 220
         }
@@ -139,7 +139,7 @@ private struct FloatingPillView: View {
             statusBody
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 7)
         .frame(minWidth: 160, maxWidth: 312, minHeight: 42)
         .background(
             Capsule()
@@ -164,7 +164,7 @@ private struct FloatingPillView: View {
                 .controlSize(.small)
                 .tint(.white)
         case .notice:
-            Image(systemName: "doc.on.clipboard.fill")
+            Image(systemName: "info.circle.fill")
                 .foregroundStyle(.mint)
                 .font(.system(size: 13))
         case .error:
@@ -189,10 +189,14 @@ private struct FloatingPillView: View {
                 }
             }
             .frame(height: 24)
-            Text(handsFree ? "Press \(stopKeyLabel) to stop" : "Listening")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.9))
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(handsFree ? "Hands-free" : "Listening")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(handsFree ? "Press \(stopKeyLabel) to stop" : "Press Control for hands-free")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.82))
+            }
+            .lineLimit(1)
 
         case .transcribing:
             Text("Transcribing…")

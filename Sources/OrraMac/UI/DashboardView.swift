@@ -154,6 +154,27 @@ private struct HomeTab: View {
                         }
                         .toggleStyle(.switch)
 
+                        let visualAvailable = controller.settings.autocomplete.enabled && controller.settings.autocomplete.usesLocalBaseModel
+                        Toggle(isOn: Binding(
+                            get: { controller.settings.autocomplete.visualContextEnabled },
+                            set: { controller.setVisualContext($0) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label("Visual Context", systemImage: "text.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                                Text(!visualAvailable
+                                     ? "Needs Text Completion with on-device Qwen"
+                                     : controller.settings.autocomplete.visualContextEnabled
+                                        ? "Reads text above the editor on device · Needs Screen Recording"
+                                        : "Off — suggestions use your draft and Accessibility text")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        .padding(.leading, 22)
+                        .disabled(!visualAvailable)
+
                         Divider()
 
                         Toggle(isOn: Binding(
@@ -437,10 +458,11 @@ private struct HistoryTab: View {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(entry.finalText, forType: .string)
                             } label: {
-                                Image(systemName: "doc.on.doc")
+                                Label("Copy", systemImage: "doc.on.doc")
+                                    .labelStyle(.titleAndIcon)
                             }
                             .buttonStyle(.borderless)
-                            .help("Copy")
+                            .help("Copy transcription")
                             Button(role: .destructive) {
                                 pendingDeletion = entry
                             } label: {
@@ -512,9 +534,9 @@ private struct StylesTab: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Toggle("Opt-in Screen Context (auto-spell names & terms on screen)", isOn: $controller.settings.includeScreenContext)
+                Toggle("Use screen context", isOn: $controller.settings.includeScreenContext)
                     .onChange(of: controller.settings.includeScreenContext) { _, _ in controller.persistSettings() }
-                Text("Reads active window title & nearby text and sends it to your configured AI cleanup provider (\(controller.settings.llmProvider.displayName)). Never reads password fields or excluded apps (1Password, Keychain, Bitwarden).")
+                Text("On-device Qwen Tab suggestions can use visible text above the typing field. This conversation context stays on your Mac. Dictation can send the window title and nearby draft text to your cleanup provider (\(controller.settings.llmProvider.displayName)). Never reads password fields or excluded apps (1Password, Keychain, Bitwarden).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -627,6 +649,7 @@ private struct AutocompleteTab: View {
     @State private var apiKeyInput = ""
     @State private var savedBadge = false
     @State private var newDisabledBundle = ""
+    @State private var screenAccess = false
 
     var body: some View {
         Form {
@@ -677,6 +700,37 @@ private struct AutocompleteTab: View {
                             step: 25
                         )
                     }
+                }
+            }
+
+            if controller.settings.autocomplete.usesLocalBaseModel {
+                Section("Visual Context") {
+                    Toggle("Read conversation text from the focused window", isOn: $controller.settings.autocomplete.visualContextEnabled)
+                        .onChange(of: controller.settings.autocomplete.visualContextEnabled) { _, enabled in
+                            controller.persistSettings()
+                            screenAccess = enabled && CGPreflightScreenCaptureAccess()
+                        }
+                    Text("While you type, Orra captures the focused window and uses Apple Vision to read text above the editor. Only on-device Qwen receives the excerpt. Images are never saved. Exclude apps with sensitive content below.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if controller.settings.autocomplete.visualContextEnabled {
+                        if screenAccess {
+                            Label("Screen Recording access granted", systemImage: "checkmark.circle")
+                        } else {
+                            Text("Screen Recording access is needed for visual context. Regular suggestions still work. If macOS asks, quit and reopen Orra after granting access.")
+                                .font(.caption)
+                            Button("Allow Screen Recording…") {
+                                screenAccess = CGRequestScreenCaptureAccess()
+                                if !screenAccess { controller.openSystemSettings(.screenRecording) }
+                            }
+                        }
+                    }
+                }
+                .onAppear {
+                    screenAccess = controller.settings.autocomplete.visualContextEnabled && CGPreflightScreenCaptureAccess()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    screenAccess = controller.settings.autocomplete.visualContextEnabled && CGPreflightScreenCaptureAccess()
                 }
             }
 

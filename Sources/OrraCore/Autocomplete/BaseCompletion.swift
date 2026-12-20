@@ -13,7 +13,7 @@ struct BaseCompletion: Sendable {
         replay.isEmpty ? #"root ::= [^\r<]*"# : #"root ::= ""# + replay + #"" [^\r<]*"#
     }
 
-    init(prefix: String, suffix: String, app: String?, title: String?, style: DictationStyle, budget: Int) {
+    init(prefix: String, suffix: String, app: String?, title: String?, conversation: String? = nil, style: DictationStyle, budget: Int) {
         // Keep the most stable context at the front for prompt cache reuse.
         func label(_ text: String?) -> String {
             String((text ?? "").prefix(120)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -21,6 +21,9 @@ struct BaseCompletion: Sendable {
         let surface = label(app)
         let window = label(title)
         var header = surface.isEmpty ? "" : "Context: " + surface + (window.isEmpty ? "" : " (\(window))") + "\n"
+        if let conversation, !conversation.isEmpty {
+            header += "Recent conversation:\n" + conversation + "\n\n"
+        }
         let following = String(suffix.prefix(200)).split(separator: "\n", omittingEmptySubsequences: false).first ?? ""
         if !following.trimmingCharacters(in: .whitespaces).isEmpty {
             header += "The passage continues with “\(following)”\n"

@@ -42,6 +42,7 @@ struct ManagedEngine: STTProvider, LLMProvider {
                 suffix: json["suffix"] as? String ?? "",
                 app: json["target_app"] as? String,
                 title: json["window_title"] as? String,
+                conversation: json["conversation"] as? String,
                 style: DictationStyle(rawValue: json["style"] as? String ?? "") ?? .clean,
                 budget: prompt.maxTokens ?? 48
             )

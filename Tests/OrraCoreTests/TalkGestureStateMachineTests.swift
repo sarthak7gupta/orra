@@ -84,6 +84,18 @@ struct TalkGestureStateMachineTests {
         #expect(sm.state == .idle)
     }
 
+    @Test("Control locks a long hold and the next Fn tap transcribes exactly once")
+    func lockMidDictation() {
+        var sm = TalkGestureStateMachine()
+        #expect(sm.handleTalkKeyDown(at: 1) == .startRecording(handsFree: false))
+        #expect(sm.handleHandsFreeChordDown() == .lockHandsFree)
+        #expect(sm.handleTalkKeyUp(at: 15) == .none)
+        #expect(sm.state == .handsFree)
+        #expect(sm.handleTalkKeyDown(at: 45) == .stopAndTranscribe)
+        #expect(sm.handleTalkKeyUp(at: 45.1) == .none)
+        #expect(sm.state == .idle)
+    }
+
     @Test("Fn-then-Ctrl chord during hold locks hands-free")
     func handsFreeChordFromHold() {
         var sm = TalkGestureStateMachine()

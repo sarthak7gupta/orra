@@ -233,6 +233,13 @@ public enum AutocorrectEngine {
             return nil
         }
 
+        // A missing apostrophe preserves every typed letter. Prefer the spellchecker's
+        // first guess in that case over a nearby-key substitution (shes → shed).
+        if let first = systemCandidates.first, first.count == lower.count + 1,
+           first.lowercased().filter({ $0 != "'" && $0 != "’" }) == lower {
+            return preserveCase(of: word, onto: first)
+        }
+
         // 4. Build candidate pool: learned vocabulary + custom dictionary + system spellchecker guesses.
         struct ScoredCandidate {
             let text: String

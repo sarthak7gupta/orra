@@ -67,6 +67,8 @@ public enum AutocompletePredictionLength: String, CaseIterable, Codable, Sendabl
 public struct AutocompleteSettings: Codable, Sendable, Equatable {
     public var enabled: Bool
     public var debounceMilliseconds: Int
+    public var visualContextEnabled: Bool = false
+    public var usesVisualContext: Bool { enabled && usesLocalBaseModel && visualContextEnabled }
     public var predictWhileTyping: Bool
 
     public var usesLocalBaseModel: Bool {
@@ -110,7 +112,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case enabled, debounceMilliseconds, predictWhileTyping, acceptKey, predictionLength
+        case enabled, debounceMilliseconds, visualContextEnabled, predictWhileTyping, acceptKey, predictionLength
         case provider, model, customBaseURL, disabledBundleIDs
     }
 
@@ -118,6 +120,7 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AutocompleteSettings()
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? defaults.enabled
+        visualContextEnabled = try c.decodeIfPresent(Bool.self, forKey: .visualContextEnabled) ?? false
         predictWhileTyping = try c.decodeIfPresent(Bool.self, forKey: .predictWhileTyping) ?? defaults.predictWhileTyping
         let rawDebounce = try c.decodeIfPresent(Int.self, forKey: .debounceMilliseconds) ?? defaults.debounceMilliseconds
         self.debounceMilliseconds = max(150, min(1_500, rawDebounce))
@@ -273,7 +276,8 @@ public enum AutocompleteEngine {
         windowTitle: String? = nil,
         style: DictationStyle,
         predictionLength: AutocompletePredictionLength = .medium,
-        localBaseModel: Bool = false
+        localBaseModel: Bool = false,
+        conversation: String? = nil
     ) -> PromptPair {
         let system = [
             "You are Orra Autocomplete, a fast inline writing completion engine.",
@@ -289,6 +293,7 @@ public enum AutocompleteEngine {
         struct AutocompletePayload: Encodable {
             let target_app: String?
             let window_title: String?
+            let conversation: String?
             let style: String
             let prefix: String
             let suffix: String
@@ -302,6 +307,7 @@ public enum AutocompleteEngine {
         let payload = AutocompletePayload(
             target_app: (cleanApp?.isEmpty == false) ? cleanApp : nil,
             window_title: (cleanTitle?.isEmpty == false) ? String(cleanTitle!.prefix(120)) : nil,
+            conversation: localBaseModel ? conversation.map { String($0.suffix(4_000)) } : nil,
             style: style.rawValue,
             prefix: boundedPrefix,
             suffix: boundedSuffix

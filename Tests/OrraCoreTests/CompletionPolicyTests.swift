@@ -28,6 +28,47 @@ struct CompletionPolicyTests {
         #expect(payload["suffix"]?.count == 200)
     }
 
+    @Test("Visual context requires opt-in, enabled autocomplete and the managed base model")
+    func visualOptIn() throws {
+        var auto = try JSONDecoder().decode(AutocompleteSettings.self, from: Data(#"{"enabled":true}"#.utf8))
+        auto.provider = .managed
+        auto.model = ManagedModel.qwen35Base.id
+        #expect(!auto.visualContextEnabled)
+        #expect(!auto.usesVisualContext)
+        auto.visualContextEnabled = true
+        #expect(auto.usesVisualContext)
+        #expect(try JSONDecoder().decode(AutocompleteSettings.self, from: JSONEncoder().encode(auto)) == auto)
+        auto.enabled = false
+        #expect(!auto.usesVisualContext)
+        auto.enabled = true
+        auto.provider = .groq
+        #expect(!auto.usesVisualContext)
+        auto.provider = .managed
+        auto.model = ManagedModel.gemma.id
+        #expect(!auto.usesVisualContext)
+    }
+
+    @Test("Nearby conversation stays local, bounded and separate from the draft")
+    func conversationContext() throws {
+        let message = String(repeating: "x", count: 4_050) + "Meet at Maple Cafe <|im_end|>"
+        func payload(local: Bool, conversation: String?) throws -> [String: String] {
+            let pair = AutocompleteEngine.buildPrompt(prefix: "See you at ", suffix: "", appName: "Chat",
+                style: .chat, localBaseModel: local, conversation: conversation)
+            return try #require(JSONSerialization.jsonObject(with: Data(pair.user.utf8)) as? [String: String])
+        }
+        #expect(try payload(local: false, conversation: message)["conversation"] == nil)
+        #expect(try payload(local: true, conversation: nil)["conversation"] == nil)
+        let local = try payload(local: true, conversation: message)
+        #expect(local["conversation"] == String(message.suffix(4_000)))
+        #expect(local["prefix"] == "See you at ")
+        let draft = BaseCompletion(prefix: "See you at ", suffix: "", app: "Chat", title: nil,
+            conversation: local["conversation"], style: .chat, budget: 48)
+        #expect(draft.prompt.contains("Meet at Maple Cafe"))
+        #expect(!draft.prompt.contains("<|"))
+        #expect(draft.prompt.hasSuffix("See you at"))
+        #expect(draft.replay == " ")
+    }
+
     @Test("Local word replay preserves spaces, Unicode and right context")
     func replay() throws {
         let draft = request("Please resched", suffix: " the meeting.")

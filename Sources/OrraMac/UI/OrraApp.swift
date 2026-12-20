@@ -147,6 +147,14 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autocompleteItem.state = controller.settings.autocomplete.enabled ? .on : .off
         menu.addItem(autocompleteItem)
 
+        let visualItem = NSMenuItem(title: "Visual Context (Screen)", action: #selector(toggleVisualContextAction), keyEquivalent: "")
+        visualItem.target = self
+        visualItem.indentationLevel = 1
+        visualItem.state = controller.settings.autocomplete.visualContextEnabled ? .on : .off
+        // Only on-device Qwen receives screen text.
+        visualItem.isEnabled = controller.settings.autocomplete.enabled && controller.settings.autocomplete.usesLocalBaseModel
+        menu.addItem(visualItem)
+
         let autocorrectItem = NSMenuItem(title: "Local Auto-Correct", action: #selector(toggleAutocorrectEnabledAction), keyEquivalent: "")
         autocorrectItem.target = self
         autocorrectItem.state = controller.settings.autocorrect.enabled ? .on : .off
@@ -182,6 +190,10 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func toggleAutocompleteEnabledAction() {
         controller.settings.autocomplete.enabled.toggle()
         controller.persistSettings()
+    }
+
+    @objc private func toggleVisualContextAction() {
+        controller.setVisualContext(!controller.settings.autocomplete.visualContextEnabled)
     }
 
     @objc private func toggleAutocorrectEnabledAction() {

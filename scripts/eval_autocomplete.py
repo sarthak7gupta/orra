@@ -18,7 +18,7 @@ def run():
     if not app.exists():
         app = ROOT / "dist/Orra.app"
     os.chdir(ROOT)
-    subprocess.run(["swift", "build", "--target", "OrraCore"], check=True, stdout=sys.stderr)
+    subprocess.run(["swift", "build"], check=True, stdout=sys.stderr)
     build = Path(subprocess.check_output(["swift", "build", "--show-bin-path"], text=True).strip())
     with tempfile.TemporaryDirectory() as tmp:
         bundle = Path(tmp) / "Eval.app/Contents"

@@ -10,6 +10,7 @@ public enum SystemSettingsPane: String {
     case speechRecognition = "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
     case accessibility = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
     case inputMonitoring = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    case screenRecording = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
     case keyboard = "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"
 }
 
@@ -94,10 +95,11 @@ public final class AppController {
     private var processingTask: Task<Void, Never>?
     private var processingGeneration: UInt64 = 0
     private var silenceChunker = SilenceChunker()
-    private var streamingTarget: TargetAppContext?
+    private var recordingTarget = TargetAppContext(pid: nil, appName: nil)
     private var streamingSessionActive = false
     private var streamingGeneration: UInt64 = 0
     private var streamingQueueTail: Task<Void, Never>?
+    private var streamingInsertionFailure: String?
     private var streamingInsertedCount = 0
     private var streamingCombinedRaw: [String] = []
     private var streamingCombinedFinal: [String] = []
@@ -491,6 +493,15 @@ public final class AppController {
 
     // MARK: - Settings & Keychain
 
+    /// Turning Visual Context on from any surface asks for Screen Recording at that moment.
+    public func setVisualContext(_ enabled: Bool) {
+        settings.autocomplete.visualContextEnabled = enabled
+        persistSettings()
+        if enabled, !CGPreflightScreenCaptureAccess(), !CGRequestScreenCaptureAccess() {
+            openSystemSettings(.screenRecording)
+        }
+    }
+
     public func persistSettings() {
         hotkeyMonitor.setTriggerKey(settings.triggerKey)
         if !settings.dictationEnabled && isRecording {
@@ -654,6 +665,7 @@ public final class AppController {
 
         do {
             autocomplete.dismiss()
+            recordingTarget = AccessibilityBridge.captureFrontmostTarget()
             try recorder.start(
                 preferredDeviceUID: settings.preferredMicUID,
                 avoidBluetoothHFP: settings.avoidBluetoothHFP
@@ -662,6 +674,7 @@ public final class AppController {
                 ducker.duck()
             }
             silenceChunker.reset()
+            streamingInsertionFailure = nil
             streamingInsertedCount = 0
             streamingCombinedRaw.removeAll()
             streamingCombinedFinal.removeAll()
@@ -671,10 +684,8 @@ public final class AppController {
                 streamingGeneration &+= 1
                 streamingQueueTail?.cancel()
                 streamingQueueTail = nil
-                streamingTarget = AccessibilityBridge.captureFrontmostTarget()
             } else {
                 streamingSessionActive = false
-                streamingTarget = nil
             }
             isRecording = true
             lastError = nil
@@ -724,7 +735,7 @@ public final class AppController {
         }
 
         let currentSettings = settings
-        let target = AccessibilityBridge.captureFrontmostTarget()
+        let target = recordingTarget
         let isExcludedApp = AppContextResolver.isExcluded(
             bundleID: target.bundleID,
             userExcluded: currentSettings.excludedBundleIDs
@@ -829,8 +840,8 @@ public final class AppController {
                 switch outcome {
                 case .pasted, .nothingToInsert:
                     self.pill.hide()
-                case .copiedOnly(let reason):
-                    self.pill.show(state: .notice(reason))
+                case .notInserted(let reason):
+                    self.pill.show(state: .notice(result.finalText.isEmpty ? reason : "\(reason) — Copy from History"))
                 }
 
                 let entry = HistoryEntry(
@@ -861,7 +872,7 @@ public final class AppController {
     private func enqueueStreamingChunk(_ chunk: AudioCaptureResult, isFinal: Bool) {
         let activeStreamGen = streamingGeneration
         let currentSettings = settings
-        let target = streamingTarget ?? AccessibilityBridge.captureFrontmostTarget()
+        let target = recordingTarget
         let isExcludedApp = AppContextResolver.isExcluded(
             bundleID: target.bundleID,
             userExcluded: currentSettings.excludedBundleIDs
@@ -920,6 +931,8 @@ public final class AppController {
                         && !(cleaned.first.map { ".,!?;:".contains($0) } ?? false)
                     let toInsert = needsLeadingSpace ? (" " + cleaned) : cleaned
 
+                    await AccessibilityBridge.waitForPendingPaste()
+                    guard !Task.isCancelled, self.streamingGeneration == activeStreamGen else { return }
                     let outcome = AccessibilityBridge.insertText(
                         toInsert,
                         pressEnter: result.shouldPressEnter,
@@ -927,11 +940,12 @@ public final class AppController {
                         expectedTargetPID: target.pid,
                         expectedBundleID: target.bundleID
                     )
-                    if case .copiedOnly(let reason) = outcome {
-                        self.pill.show(state: .notice(reason))
+                    if case .notInserted(let reason) = outcome {
+                        self.streamingInsertionFailure = reason
+                    } else if !cleaned.isEmpty {
+                        self.streamingInsertedCount += 1
                     }
                     if !cleaned.isEmpty {
-                        self.streamingInsertedCount += 1
                         self.streamingCombinedRaw.append(result.rawTranscript)
                         self.streamingCombinedFinal.append(cleaned)
                     }
@@ -956,7 +970,7 @@ public final class AppController {
 
     private func finalizeStreamingSession(tailChunk: AudioCaptureResult?) {
         let activeStreamGen = streamingGeneration
-        let target = streamingTarget ?? AccessibilityBridge.captureFrontmostTarget()
+        let target = recordingTarget
         let effectiveStyle = AppContextResolver.resolveStyle(
             defaultStyle: settings.style,
             appAwareEnabled: settings.appAwareStylesEnabled,
@@ -1011,7 +1025,11 @@ public final class AppController {
         }
 
         if !isRecording {
-            pill.hide()
+            if let reason = streamingInsertionFailure {
+                pill.show(state: .notice(streamingCombinedFinal.isEmpty ? reason : "\(reason) — Copy from History"))
+            } else {
+                pill.hide()
+            }
         }
     }
 

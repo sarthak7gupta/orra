@@ -4,6 +4,20 @@ import Testing
 
 @Suite("AutocorrectEngine & PersonalTypingProfile")
 struct AutocorrectTests {
+    @Test("Missing apostrophe beats a frequent adjacent-key guess but respects undo")
+    func missingApostrophe() {
+        var profile = PersonalTypingProfile(vocabulary: ["shed": LearnedWord(preferredCasing: "shed", count: 4)])
+        func correct(_ word: String, valid: Bool = false) -> String? {
+            AutocorrectEngine.suggestCorrection(word: word, previousWord: nil, profile: profile,
+                isSystemSpelledCorrectly: valid, systemCandidates: ["she's", "she", "shed"])
+        }
+        #expect(correct("shes") == "she's")
+        #expect(correct("Shes") == "She's")
+        #expect(correct("shed", valid: true) == nil)
+        AutocorrectEngine.observeUndo(originalWord: "shes", rejectedCorrection: "she's", profile: &profile)
+        #expect(correct("shes") == nil)
+    }
+
     @Test("Skips URLs, emails, paths, code identifiers, numbers, acronyms, and short tokens")
     func skipRules() {
         #expect(AutocorrectEngine.shouldSkipWord("https://example.com"))

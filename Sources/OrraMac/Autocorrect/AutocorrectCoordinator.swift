@@ -86,7 +86,6 @@ public final class AutocorrectCoordinator {
                 lastAutoCorrection = nil
                 let deleteCount = recent.correctedWord.count + recent.trailingDelimiter.count
                 let restoreText = recent.originalWord + recent.trailingDelimiter
-                let preserve = settings.preserveClipboard
 
                 AutocorrectEngine.observeUndo(
                     originalWord: recent.originalWord,
@@ -99,8 +98,7 @@ public final class AutocorrectCoordinator {
                     _ = AccessibilityBridge.replacePrecedingCharacters(
                         deleteCount: deleteCount,
                         replacement: restoreText,
-                        expectedTargetPID: pid,
-                        preserveClipboard: preserve
+                        expectedTargetPID: pid
                     )
                 }
                 return true
@@ -151,7 +149,6 @@ public final class AutocorrectCoordinator {
             }
 
             let delimiter = isReturn ? "" : (isSpace ? " " : chars)
-            let preserve = settings.preserveClipboard
 
             // Evaluate local auto-correct asynchronously right after the delimiter key lands.
             let autoSettings = settings.autocorrect
@@ -167,8 +164,7 @@ public final class AutocorrectCoordinator {
                     isReturn: isReturn,
                     targetPID: expectedPID,
                     settings: autoSettings,
-                    customDictionary: customDict,
-                    preserveClipboard: preserve
+                    customDictionary: customDict
                 )
             }
             return false
@@ -238,8 +234,7 @@ public final class AutocorrectCoordinator {
         isReturn: Bool,
         targetPID: pid_t,
         settings: AutocorrectSettings,
-        customDictionary: [DictionaryEntry],
-        preserveClipboard: Bool
+        customDictionary: [DictionaryEntry]
     ) {
         // Check macOS local spellchecker (fast, on-device, zero network).
         let checker = NSSpellChecker.shared
@@ -269,8 +264,7 @@ public final class AutocorrectCoordinator {
             let applied = AccessibilityBridge.replacePrecedingCharacters(
                 deleteCount: deleteCount,
                 replacement: replacement,
-                expectedTargetPID: targetPID,
-                preserveClipboard: preserveClipboard
+                expectedTargetPID: targetPID
             )
             if applied {
                 profile.totalCorrectionsApplied += 1

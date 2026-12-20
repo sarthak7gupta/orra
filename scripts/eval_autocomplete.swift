@@ -10,6 +10,7 @@ struct Evaluate {
         let suffix: String?
         let app: String?
         let title: String?
+        let conversation: String?
         let style: String?
     }
 
@@ -35,7 +36,7 @@ struct Evaluate {
                 let prompt = AutocompleteEngine.buildPrompt(
                     prefix: row.prefix, suffix: suffix, appName: row.app ?? "Drafts",
                     windowTitle: row.title ?? "Untitled", style: DictationStyle(rawValue: row.style ?? "") ?? .clean,
-                    localBaseModel: settings.usesLocalBaseModel
+                    localBaseModel: settings.usesLocalBaseModel, conversation: row.conversation
                 )
                 do {
                     let raw = try await provider.complete(prompt: prompt)

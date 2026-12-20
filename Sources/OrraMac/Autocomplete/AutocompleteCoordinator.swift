@@ -46,7 +46,6 @@ public final class AutocompleteCoordinator {
     private struct ActiveSuggestion {
         var text: String
         let targetPID: pid_t
-        let targetBundleID: String?
         let elementBox: AXElementBox
         var caretLocation: Int
         var caretRectAX: CGRect?
@@ -54,6 +53,7 @@ public final class AutocompleteCoordinator {
         let hasFollowingText: Bool
     }
 
+    private let visualContext = VisualContext()
     private let overlay = GhostSuggestionController()
     private let keychain: KeychainStore
 
@@ -101,18 +101,14 @@ public final class AutocompleteCoordinator {
                 typedBuffer.append(chunk)
                 if typedBuffer.count > 500 { typedBuffer = String(typedBuffer.suffix(500)) }
 
-                let preserve = settings.preserveClipboard
                 let targetPID = suggestion.targetPID
-                let targetBundleID = suggestion.targetBundleID
                 let elementBox = suggestion.elementBox
                 DispatchQueue.main.async { [weak self] in
                     guard AccessibilityBridge.insertAutocomplete(
                         chunk,
                         expectedTargetPID: targetPID,
-                        expectedBundleID: targetBundleID,
                         expectedElement: elementBox,
-                        expectedCaretLocation: expectedCaret,
-                        preserveClipboard: preserve
+                        expectedCaretLocation: expectedCaret
                     ) else {
                         self?.dismiss()
                         return
@@ -200,7 +196,7 @@ public final class AutocompleteCoordinator {
 
     public func dismissIfActive() {
         typedBuffer = ""
-        guard activeSuggestion != nil || debounceTask != nil || requestTask != nil else { return }
+        guard activeSuggestion != nil || debounceTask != nil || requestTask != nil else { visualContext.clear(); return }
         dismiss(clearBuffer: true)
     }
 
@@ -215,6 +211,7 @@ public final class AutocompleteCoordinator {
         appended = ""
         activeSuggestion = nil
         if clearBuffer {
+            visualContext.clear()
             typedBuffer = ""
         }
         overlay.hide()
@@ -238,7 +235,7 @@ public final class AutocompleteCoordinator {
         display(moved, key: key)
         alignmentTask?.cancel()
         alignmentTask = Task { [weak self] in
-            // The host updates its accessibility tree after processing the key or paste.
+            // The host updates its accessibility tree after processing the keystrokes.
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled, let self else { return }
             let cursor = await self.readCursor(pid: next.targetPID, limit: 80)
@@ -309,15 +306,30 @@ public final class AutocompleteCoordinator {
             try? AutocompleteEngine.makeProvider(settings: auto, secrets: keychain)
         }.value
         guard !Task.isCancelled, let provider else { return }
+        var conversation: String?
+        if auto.usesVisualContext {
+            conversation = await visualContext.excerpt(for: seed, pid: pid)
+            guard !Task.isCancelled, settingsProvider?().autocomplete == auto,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        }
+        if conversation == nil && auto.usesLocalBaseModel && settings.includeScreenContext {
+            conversation = await Task.detached(priority: .userInitiated) {
+                AccessibilityBridge.visibleConversation(above: seed, pid: pid)
+            }.value
+            guard !Task.isCancelled, settingsProvider?().includeScreenContext == true,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+        }
         let prompt = AutocompleteEngine.buildPrompt(
             prefix: seed.prefix, suffix: seed.suffix, appName: target.appName, windowTitle: seed.windowTitle,
-            style: style, predictionLength: auto.predictionLength, localBaseModel: auto.usesLocalBaseModel
+            style: style, predictionLength: auto.predictionLength, localBaseModel: auto.usesLocalBaseModel,
+            conversation: conversation
         )
         guard let raw = try? await provider.complete(prompt: prompt), !Task.isCancelled,
               let text = AutocompleteEngine.sanitizeSuggestion(raw, prefix: seed.prefix, predictionLength: auto.predictionLength)
         else { return }
         let extra = appended
         guard let cursor = await readCursor(pid: pid, limit: auto.prefixLimit), !Task.isCancelled,
+              conversation == nil || auto.usesVisualContext || settingsProvider?().includeScreenContext == true,
               extra == appended, settingsProvider?().autocomplete == auto, !(isDictatingProvider?() ?? false),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
               seed.elementBox.matches(cursor.elementBox.element), seed.suffix == cursor.suffix,
@@ -326,7 +338,7 @@ public final class AutocompleteCoordinator {
               let fitted = WordCompletion.finish(tail, prefix: cursor.prefix, suffix: cursor.suffix, localBaseModel: auto.usesLocalBaseModel)
         else { return }
         display(ActiveSuggestion(
-            text: fitted, targetPID: pid, targetBundleID: target.bundleID, elementBox: cursor.elementBox,
+            text: fitted, targetPID: pid, elementBox: cursor.elementBox,
             caretLocation: cursor.caretLocation, caretRectAX: cursor.caretRectAX,
             fieldRectAX: cursor.fieldRectAX,
             hasFollowingText: !cursor.suffix.prefix(while: { !$0.isNewline }).trimmingCharacters(in: .whitespaces).isEmpty
