@@ -76,6 +76,23 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 
 Model cards link to the publishers and their terms. Local inference works offline after installation. Whisper and Parakeet use private temporary WAVs. Command-line text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends. Warm Qwen autocomplete sends the prompt to the local worker in memory.
 
+## Set up with an agent
+
+Paste this into Claude Code or Codex on your Mac:
+
+```text
+Set up Orra on this Mac for me. Orra is a free, open source menu bar app for voice dictation and Tab autocomplete that runs on device. Go step by step, and wait for me whenever I need to act.
+
+1. Check that this Mac runs macOS 14 or later. If not, tell me and stop.
+2. Read the latest release from https://api.github.com/repos/sarthak7gupta/orra/releases/latest. Download its .dmg asset with curl and check the file's SHA-256 against the asset's "digest". If they differ, delete the file and stop.
+3. If Orra is running, quit it. Mount the DMG, copy Orra.app to /Applications (replace any older copy), then eject the DMG. Run codesign --verify --deep --strict on the installed app.
+4. Open Orra. Don't change Gatekeeper settings or remove quarantine flags. If macOS blocks the app, guide me to System Settings → Privacy & Security → Open Anyway.
+5. Guide me through Microphone, Accessibility, Input Monitoring and Speech Recognition, one at a time. I'll allow each one myself. Orra's Home tab shows the status of each permission.
+6. Ask whether I want Tab autocomplete. If I do, have me open Local Models, install "Qwen 3.5 2B Base (Autocomplete)" (1.27 GB), and turn on Autocomplete. Leave Visual Context off unless I ask for it.
+7. Never ask me for a password or API key in this chat.
+8. Finish with a test: I open Notes, hold Fn, say "Hello from Orra" and release.
+```
+
 ## Requirements & Permissions
 
 - **macOS 14.0 (Sonoma) or later** (Apple Silicon or Intel).

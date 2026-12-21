@@ -422,3 +422,10 @@ if (matchMedia('(prefers-reduced-motion: no-preference)').matches && 'Intersecti
     reveal.observe(block);
   });
 }
+
+const copyPrompt = document.querySelector('#copy-prompt');
+copyPrompt.onclick = async () => {
+  await navigator.clipboard.writeText(document.querySelector('#agent-prompt').textContent);
+  copyPrompt.textContent = 'Copied';
+  setTimeout(() => { copyPrompt.textContent = 'Copy prompt'; }, 2000);
+};

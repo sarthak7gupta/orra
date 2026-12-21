@@ -27,20 +27,61 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
         case .providers: return "slider.horizontal.3"
         }
     }
+
+    var color: Color {
+        switch self {
+        case .home: return .orra
+        case .history: return .gray
+        case .styles: return .orange
+        case .autocomplete: return .purple
+        case .autocorrect: return .green
+        case .dictionary: return .brown
+        case .models: return .blue
+        case .providers: return .indigo
+        }
+    }
 }
 
 struct DashboardView: View {
     @Bindable var controller: AppController
-    @State private var selectedTab: DashboardTab = .home
+    @AppStorage("dashboardTab") private var selectedTab: DashboardTab = .home
 
     var body: some View {
         NavigationSplitView {
             List(DashboardTab.allCases, selection: $selectedTab) { tab in
-                Label(tab.rawValue, systemImage: tab.icon)
-                    .tag(tab)
+                HStack(spacing: 10) {
+                    IconTile(systemName: tab.icon, color: tab.color, size: 24)
+                    Text(tab.rawValue)
+                    Spacer()
+                    if tab == .home, !controller.setupIssues.isEmpty {
+                        Text("\(controller.setupIssues.count)")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(.orange, in: Circle())
+                            .accessibilityLabel("\(controller.setupIssues.count) setup steps left")
+                    }
+                }
+                .padding(.vertical, 2)
+                .tag(tab)
             }
             .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 190, ideal: 210)
+            .safeAreaInset(edge: .top) {
+                HStack(spacing: 10) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 40, height: 40)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Orra").font(.title3.weight(.semibold))
+                        Text("Voice & typing for your Mac").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+            }
+            .navigationSplitViewColumnWidth(min: 220, ideal: 240)
         } detail: {
             Group {
                 switch selectedTab {
@@ -63,7 +104,9 @@ struct DashboardView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .groupBoxStyle(CardGroupBoxStyle())
         }
+        .tint(.orra)
     }
 }
 
@@ -71,15 +114,31 @@ struct DashboardView: View {
 
 private struct HomeTab: View {
     @Bindable var controller: AppController
+    @State private var scratch = ""
+    @FocusState private var scratchFocused: Bool
+
+    private var key: String { controller.settings.triggerKey.shortName }
+
+    private var permissionsMissing: Bool {
+        controller.microphoneStatus != .authorized
+            || (controller.settings.sttProvider == .appleSpeech && controller.speechRecognitionStatus != .authorized)
+            || !controller.accessibilityGranted
+            || !controller.inputMonitoringGranted
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Orra")
-                            .font(.largeTitle.bold())
-                        Text("Hold \(controller.settings.triggerKey.displayName) to talk · Ctrl + \(controller.settings.triggerKey.shortName) for hands-free · Esc to cancel")
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            Text("Hold")
+                            KeyCap(text: key)
+                            Text("and speak")
+                        }
+                        .font(.largeTitle.weight(.semibold))
+                        .accessibilityElement(children: .combine)
+                        Text("Let go to insert. Ctrl + \(key) for hands-free. Esc to cancel.")
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -90,38 +149,85 @@ private struct HomeTab: View {
                     .disabled(!controller.settings.dictationEnabled && !controller.isRecording)
                 }
 
-                GroupBox("Features & Hotkey") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle(isOn: Binding(
-                            get: { controller.settings.dictationEnabled },
-                            set: {
-                                controller.settings.dictationEnabled = $0
-                                controller.persistSettings()
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Voice Dictation", systemImage: "waveform")
-                                    .font(.headline)
-                                Text(controller.settings.dictationEnabled
-                                     ? "Hold \(controller.settings.triggerKey.shortName) to talk · Ctrl + \(controller.settings.triggerKey.shortName) hands-free · \(controller.settings.sttProvider.displayName)"
-                                     : "Off — dictation hotkey is paused")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                GroupBox(permissionsMissing ? "Finish setup" : "Permissions") {
+                    VStack(alignment: .leading, spacing: 0) {
+                        PermissionRow(
+                            icon: "mic.fill", color: .red,
+                            title: "Microphone",
+                            subtitle: "Hears your voice. Audio stays in memory.",
+                            granted: controller.microphoneStatus == .authorized,
+                            actionTitle: controller.microphoneStatus == .denied ? "Open Settings…" : "Turn On"
+                        ) {
+                            controller.requestMicrophoneAccess()
+                        }
+                        if controller.settings.sttProvider == .appleSpeech {
+                            RowDivider()
+                            PermissionRow(
+                                icon: "waveform", color: .orange,
+                                title: "Speech Recognition",
+                                subtitle: "Turns speech into text on this Mac with Apple Speech.",
+                                granted: controller.speechRecognitionStatus == .authorized,
+                                actionTitle: controller.speechRecognitionStatus == .notDetermined ? "Turn On" : "Open Settings…"
+                            ) {
+                                controller.requestSpeechRecognitionAccess()
                             }
                         }
-                        .toggleStyle(.switch)
+                        RowDivider()
+                        PermissionRow(
+                            icon: "accessibility", color: .blue,
+                            title: "Accessibility",
+                            subtitle: "Types text at your cursor and reads text for suggestions.",
+                            granted: controller.accessibilityGranted,
+                            actionTitle: "Open Settings…"
+                        ) {
+                            controller.promptAccessibilityAccess()
+                        }
+                        RowDivider()
+                        PermissionRow(
+                            icon: "keyboard.fill", color: .gray,
+                            title: "Input Monitoring",
+                            subtitle: "Listens for the \(controller.settings.triggerKey.displayName) key and Tab.",
+                            granted: controller.inputMonitoringGranted,
+                            actionTitle: "Open Settings…"
+                        ) {
+                            controller.promptInputMonitoringAccess()
+                        }
+                        if !controller.hotkeyActive || !controller.accessibilityGranted || !controller.inputMonitoringGranted {
+                            RowDivider()
+                            HStack(spacing: 8) {
+                                Text("Already on? Remove the old Orra entry in System Settings, add this copy, then relaunch.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Recheck") {
+                                    controller.refreshPermissions()
+                                    controller.startHotkeyMonitorIfPossible()
+                                }
+                                Button("Relaunch") { controller.relaunchApp() }
+                            }
+                            .controlSize(.small)
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
 
+                GroupBox("Features") {
+                    VStack(alignment: .leading, spacing: 0) {
+                        FeatureToggle(
+                            icon: "waveform", color: .orra, title: "Voice Dictation",
+                            subtitle: controller.settings.dictationEnabled
+                                ? "Hold \(key) to talk · \(controller.settings.sttProvider.displayName)"
+                                : "Off. The hotkey is paused.",
+                            isOn: Binding(
+                                get: { controller.settings.dictationEnabled },
+                                set: { controller.settings.dictationEnabled = $0; controller.persistSettings() }
+                            )
+                        )
                         HStack {
-                            Label("Dictation Hotkey", systemImage: "command")
-                                .font(.callout)
-                                .foregroundStyle(controller.settings.dictationEnabled ? .primary : .secondary)
+                            Text("Hotkey").foregroundStyle(controller.settings.dictationEnabled ? .primary : .secondary)
                             Spacer()
                             Picker("Dictation Hotkey", selection: Binding(
                                 get: { controller.settings.triggerKey },
-                                set: {
-                                    controller.settings.triggerKey = $0
-                                    controller.persistSettings()
-                                }
+                                set: { controller.settings.triggerKey = $0; controller.persistSettings() }
                             )) {
                                 ForEach(TalkTriggerKey.allCases) { key in
                                     Text(key.displayName).tag(key)
@@ -129,223 +235,164 @@ private struct HomeTab: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .frame(width: 210)
+                            .frame(width: 190)
                             .disabled(!controller.settings.dictationEnabled)
                         }
-
-                        Divider()
-
-                        Toggle(isOn: Binding(
-                            get: { controller.settings.autocomplete.enabled },
-                            set: {
-                                controller.settings.autocomplete.enabled = $0
-                                controller.persistSettings()
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Text Completion (Tab)", systemImage: "text.cursor")
-                                    .font(.headline)
-                                Text(controller.settings.autocomplete.enabled
-                                     ? "Accept word by word with \(controller.settings.autocomplete.acceptKey.displayName) · \(controller.settings.autocomplete.model)"
-                                     : "Off — no inline ghost suggestions")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-
+                        .padding(.leading, 42)
+                        .padding(.bottom, 8)
+                        RowDivider()
+                        FeatureToggle(
+                            icon: "text.cursor", color: .purple, title: "Text Completion",
+                            subtitle: controller.settings.autocomplete.enabled
+                                ? "Press \(controller.settings.autocomplete.acceptKey.displayName) to accept a word · \(controller.settings.autocomplete.model)"
+                                : "Off. No suggestions while you type.",
+                            isOn: Binding(
+                                get: { controller.settings.autocomplete.enabled },
+                                set: { controller.settings.autocomplete.enabled = $0; controller.persistSettings() }
+                            )
+                        )
                         let visualAvailable = controller.settings.autocomplete.enabled && controller.settings.autocomplete.usesLocalBaseModel
-                        Toggle(isOn: Binding(
-                            get: { controller.settings.autocomplete.visualContextEnabled },
-                            set: { controller.setVisualContext($0) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Visual Context", systemImage: "text.viewfinder")
-                                    .font(.subheadline.weight(.semibold))
-                                Text(!visualAvailable
-                                     ? "Needs Text Completion with on-device Qwen"
-                                     : controller.settings.autocomplete.visualContextEnabled
-                                        ? "Reads text above the editor on device · Needs Screen Recording"
-                                        : "Off — suggestions use your draft and Accessibility text")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
-                        .padding(.leading, 22)
+                        FeatureToggle(
+                            icon: "text.viewfinder", color: .teal, title: "Visual Context",
+                            subtitle: !visualAvailable
+                                ? "Needs Text Completion with on-device Qwen."
+                                : controller.settings.autocomplete.visualContextEnabled
+                                    ? "Reads text above the editor on this Mac. Needs Screen Recording."
+                                    : "Off. Suggestions use your draft and Accessibility text.",
+                            isOn: Binding(
+                                get: { controller.settings.autocomplete.visualContextEnabled },
+                                set: { controller.setVisualContext($0) }
+                            )
+                        )
+                        .padding(.leading, 42)
                         .disabled(!visualAvailable)
-
-                        Divider()
-
-                        Toggle(isOn: Binding(
-                            get: { controller.settings.autocorrect.enabled },
-                            set: {
-                                controller.settings.autocorrect.enabled = $0
-                                controller.persistSettings()
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Label("Local Auto-Correct", systemImage: "textformat.abc.dottedunderline")
-                                    .font(.headline)
-                                Text(controller.settings.autocorrect.enabled
-                                     ? "100% offline · Learns your vocabulary & typing patterns · ⌫ to undo"
-                                     : "Off — no automatic typo fixes")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .toggleStyle(.switch)
+                        RowDivider()
+                        FeatureToggle(
+                            icon: "textformat.abc.dottedunderline", color: .green, title: "Auto-Correct",
+                            subtitle: controller.settings.autocorrect.enabled
+                                ? "Offline. Learns your words. Press ⌫ to undo a fix."
+                                : "Off. No automatic typo fixes.",
+                            isOn: Binding(
+                                get: { controller.settings.autocorrect.enabled },
+                                set: { controller.settings.autocorrect.enabled = $0; controller.persistSettings() }
+                            )
+                        )
                     }
-                    .padding(6)
                 }
 
-                let issues = controller.setupIssues
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Label(controller.statusText, systemImage: issues.isEmpty ? "info.circle" : "exclamationmark.triangle")
-                            .font(.headline)
-                        Spacer()
-                        Button("Test Models") { controller.checkModels(manual: true) }
-                            .disabled(controller.checkingModels || controller.isProcessing || controller.isRecording)
-                            .controlSize(.small)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Try it")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                    ZStack(alignment: .topLeading) {
+                        TextEditor(text: $scratch)
+                            .font(.title3)
+                            .scrollContentBackground(.hidden)
+                            .focused($scratchFocused)
+                            .onChange(of: scratchFocused) { _, focused in AccessibilityBridge.testAreaFocused = focused }
+                            .onDisappear { AccessibilityBridge.testAreaFocused = false }
+                            .accessibilityLabel("Test area")
+                        if scratch.isEmpty {
+                            Text("Click here, then hold \(key) and talk, or start typing and press Tab.")
+                                .font(.title3)
+                                .foregroundStyle(.tertiary)
+                                .padding(.leading, 5)
+                                .allowsHitTesting(false)
+                        }
                     }
-                    if controller.usesExternalModels {
-                        Text("Test Models sends one second of silence or a short sample prompt to the selected providers. Usage charges may apply.")
-                            .font(.caption).foregroundStyle(.secondary)
+                    .frame(minHeight: 120)
+                    .padding(12)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(scratchFocused ? Color.orra : Color(nsColor: .separatorColor), lineWidth: scratchFocused ? 2 : 1)
+                    )
+                    .overlay(alignment: .bottomTrailing) {
+                        if !scratch.isEmpty {
+                            Button("Clear") { scratch = "" }
+                                .controlSize(.small)
+                                .padding(10)
+                        }
                     }
-                    ForEach(issues, id: \.self) { issue in
-                        Text(issue).font(.callout).foregroundStyle(.secondary)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                        TryCard(icon: "mic.fill", color: .orra, title: "Dictate", detail: "Hold \(key) and talk")
+                        TryCard(icon: "hand.raised.fill", color: .orange, title: "Hands-free", detail: "Ctrl + \(key), talk, then \(key) to stop")
+                        TryCard(icon: "arrow.right.to.line", color: .purple, title: "Complete", detail: "Type, then press Tab")
+                        TryCard(icon: "delete.left.fill", color: .green, title: "Undo a fix", detail: "Press ⌫ right after a correction")
                     }
-                    if issues.isEmpty, let latest = controller.history.first {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("Latest: \(latest.finalText)")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(3)
-                                .textSelection(.enabled)
+                }
+
+                GroupBox("Status") {
+                    let issues = controller.setupIssues
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Circle().fill(issues.isEmpty ? .green : .orange).frame(width: 8, height: 8)
+                            Text(controller.statusText).font(.body.weight(.medium))
                             Spacer()
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(latest.finalText, forType: .string)
-                            }
-                            .controlSize(.mini)
+                            Button("Test Models") { controller.checkModels(manual: true) }
+                                .disabled(controller.checkingModels || controller.isProcessing || controller.isRecording)
+                                .controlSize(.small)
                         }
-                        .padding(.top, 2)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                // Separate Dictation vs Typing stats
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Dictation", systemImage: "waveform")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 12) {
-                        StatCard(title: "Words (7d)", value: "\(controller.wordsThisWeek)")
-                        StatCard(title: "Avg WPM", value: "\(controller.averageWPM)")
-                        StatCard(title: "Time Saved", value: "\(controller.estimatedMinutesSaved) min")
-                        StatCard(title: "Dictations", value: "\(controller.history.count)")
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Label("Typing", systemImage: "keyboard")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 12) {
-                        StatCard(title: "Tab Words", value: "\(controller.tabWordsAccepted)")
-                        StatCard(title: "Chars Saved", value: "\(controller.tabCharactersSaved)")
-                        StatCard(title: "Auto-Fixes", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
-                        StatCard(title: "Learned Words", value: "\(controller.autocorrectProfile.vocabulary.count)")
-                    }
-                }
-
-                GroupBox("macOS Permissions") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        PermissionRow(
-                            title: "Microphone",
-                            subtitle: "Capture voice in RAM for transcription",
-                            granted: controller.microphoneStatus == .authorized,
-                            actionTitle: controller.microphoneStatus == .denied ? "Open Settings" : "Grant"
-                        ) {
-                            controller.requestMicrophoneAccess()
-                        }
-                        if controller.settings.sttProvider == .appleSpeech {
-                            Divider()
-                            PermissionRow(
-                                title: "Speech Recognition",
-                                subtitle: "Transcribe on this Mac with Apple Speech",
-                                granted: controller.speechRecognitionStatus == .authorized,
-                                actionTitle: controller.speechRecognitionStatus == .notDetermined ? "Grant" : "Open Settings"
-                            ) {
-                                controller.requestSpeechRecognitionAccess()
-                            }
-                        }
-                        Divider()
-                        PermissionRow(
-                            title: "Accessibility",
-                            subtitle: "Auto-paste text & read selection in Command Mode",
-                            granted: controller.accessibilityGranted,
-                            actionTitle: "Open Settings"
-                        ) {
-                            controller.promptAccessibilityAccess()
-                        }
-                        Divider()
-                        PermissionRow(
-                            title: "Input Monitoring",
-                            subtitle: "Listen for global \(controller.settings.triggerKey.displayName) hotkey",
-                            granted: controller.inputMonitoringGranted,
-                            actionTitle: "Open Settings"
-                        ) {
-                            controller.promptInputMonitoringAccess()
-                        }
-                        if !controller.hotkeyActive || !controller.accessibilityGranted || !controller.inputMonitoringGranted {
-                            Divider()
-                            Text("Already enabled? Remove the old Orra entry in System Settings and drag this copy back in. Then quit and reopen Orra.")
+                        if controller.usesExternalModels {
+                            Text("Test Models sends one second of silence or a short sample prompt to the selected providers. Usage charges may apply.")
                                 .font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                Button("Recheck Permissions") {
-                                    controller.refreshPermissions()
-                                    controller.startHotkeyMonitorIfPossible()
+                        }
+                        ForEach(issues, id: \.self) { issue in
+                            Text(issue).font(.callout).foregroundStyle(.secondary)
+                        }
+                        if issues.isEmpty, let latest = controller.history.first {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("Latest: \(latest.finalText)")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(latest.finalText, forType: .string)
                                 }
-                                .controlSize(.small)
-                                Button("Relaunch Orra") {
-                                    controller.relaunchApp()
-                                }
-                                .controlSize(.small)
+                                .controlSize(.mini)
                             }
                         }
+                        if let error = controller.lastError {
+                            Text(error).font(.callout).foregroundStyle(.red)
+                        }
                     }
-                    .padding(6)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Your numbers")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 4)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4), spacing: 12) {
+                        StatCard(icon: "text.word.spacing", color: .orra, title: "Words (7d)", value: "\(controller.wordsThisWeek)")
+                        StatCard(icon: "speedometer", color: .orange, title: "Avg WPM", value: "\(controller.averageWPM)")
+                        StatCard(icon: "clock.fill", color: .blue, title: "Time Saved", value: "\(controller.estimatedMinutesSaved) min")
+                        StatCard(icon: "waveform", color: .pink, title: "Dictations", value: "\(controller.history.count)")
+                        StatCard(icon: "arrow.right.to.line", color: .purple, title: "Tab Words", value: "\(controller.tabWordsAccepted)")
+                        StatCard(icon: "character.cursor.ibeam", color: .indigo, title: "Chars Saved", value: "\(controller.tabCharactersSaved)")
+                        StatCard(icon: "checkmark.seal.fill", color: .green, title: "Auto-Fixes", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
+                        StatCard(icon: "book.closed.fill", color: .brown, title: "Learned Words", value: "\(controller.autocorrectProfile.vocabulary.count)")
+                    }
                 }
 
                 if controller.settings.triggerKey == .fnGlobe {
-                    GroupBox("Fn / Globe Key Tip") {
-                        HStack {
-                            Text("For cleanest Fn dictation, set \"Press 🌐 key to\" → \"Do Nothing\" in macOS Keyboard Settings.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Keyboard Settings") {
-                                controller.openSystemSettings(.keyboard)
-                            }
-                            .controlSize(.small)
-                        }
-                        .padding(4)
-                    }
-                }
-
-                if let error = controller.lastError {
-                    GroupBox("Last Error") {
-                        Text(error)
+                    HStack(spacing: 10) {
+                        IconTile(systemName: "globe", color: .gray, size: 24)
+                        Text("For cleanest Fn dictation, set \"Press 🌐 key to\" → \"Do Nothing\" in Keyboard Settings.")
                             .font(.callout)
-                            .foregroundStyle(.red)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(4)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Keyboard Settings…") { controller.openSystemSettings(.keyboard) }
+                            .controlSize(.small)
                     }
                 }
             }
-            .padding(24)
+            .padding(20)
+            .frame(maxWidth: 880, alignment: .leading)
         }
         .onAppear {
             controller.refreshPermissions()
@@ -354,25 +401,86 @@ private struct HomeTab: View {
     }
 }
 
+private struct RowDivider: View {
+    var body: some View { Divider().padding(.leading, 42) }
+}
+
+private struct FeatureToggle: View {
+    let icon: String
+    let color: Color
+    let title: String
+    let subtitle: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconTile(systemName: icon, color: color, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body.weight(.medium))
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle(title, isOn: $isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+private struct TryCard: View {
+    let icon: String
+    let color: Color
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.title2)
+                .foregroundStyle(color)
+                .frame(width: 30)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout).foregroundStyle(.secondary)
+                Text(detail).font(.body.weight(.medium))
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.separator))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct StatCard: View {
+    let icon: String
+    let color: Color
     let title: String
     let value: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
+                Text(title).font(.caption).foregroundStyle(.secondary)
+            }
             Text(value)
                 .font(.title2.bold().monospacedDigit())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .background(color.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(color.opacity(0.2)))
+        .accessibilityElement(children: .combine)
     }
 }
 
 private struct PermissionRow: View {
+    let icon: String
+    let color: Color
     let title: String
     let subtitle: String
     let granted: Bool
@@ -380,25 +488,26 @@ private struct PermissionRow: View {
     let action: () -> Void
 
     var body: some View {
-        HStack {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .foregroundStyle(granted ? .green : .orange)
+        HStack(spacing: 12) {
+            IconTile(systemName: icon, color: color, size: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(title).font(.body.weight(.medium))
+                Text(subtitle).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
             if granted {
-                Text("Enabled")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // Green on the icon only: green text fails contrast on light backgrounds.
+                Label {
+                    Text("Allowed").foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                }
+                .font(.callout.weight(.medium))
             } else {
                 Button(actionTitle, action: action)
-                    .controlSize(.small)
             }
         }
+        .padding(.vertical, 8)
     }
 }
 
@@ -1181,10 +1290,10 @@ private struct AutocorrectTab: View {
 
             Section("Learned Profile (On This Mac)") {
                 HStack(spacing: 12) {
-                    StatCard(title: "Vocabulary", value: "\(controller.autocorrectProfile.vocabulary.count)")
-                    StatCard(title: "Typo Patterns", value: "\(controller.autocorrectProfile.typoPatterns.count)")
-                    StatCard(title: "Word Pairs", value: "\(controller.autocorrectProfile.bigrams.count)")
-                    StatCard(title: "Corrected", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
+                    StatCard(icon: "book.closed.fill", color: .brown, title: "Vocabulary", value: "\(controller.autocorrectProfile.vocabulary.count)")
+                    StatCard(icon: "keyboard.fill", color: .orange, title: "Typo Patterns", value: "\(controller.autocorrectProfile.typoPatterns.count)")
+                    StatCard(icon: "link", color: .blue, title: "Word Pairs", value: "\(controller.autocorrectProfile.bigrams.count)")
+                    StatCard(icon: "checkmark.seal.fill", color: .green, title: "Corrected", value: "\(controller.autocorrectProfile.totalCorrectionsApplied)")
                 }
                 .padding(.vertical, 4)
 

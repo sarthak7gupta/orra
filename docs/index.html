@@ -8,7 +8,7 @@
   <link rel="icon" href="app-icon.png">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Instrument+Serif:ital@1&display=swap">
-  <link rel="stylesheet" href="site.css?v=38.2">
+  <link rel="stylesheet" href="site.css?v=38.3">
   <script>
     try {
       if (localStorage.getItem('orra-theme') === 'light') document.documentElement.dataset.theme = 'light';
@@ -264,8 +264,25 @@
     </section>
     <section class="section wrap" id="setup">
       <div class="section-head">
-        <div><span class="kicker">06 / Quick start</span><h2>Your first <em>dictation.</em></h2></div>
+        <div><span class="kicker">06 / Quick start</span><h2>Set up in <em>one prompt.</em></h2></div>
       </div>
+      <div class="agent-setup" data-fade>
+        <div class="agent-setup-head">
+          <div><h3>Let your agent set it up</h3><p>Paste this into Claude Code or Codex on your Mac. It downloads and verifies Orra, installs it, and guides you through permissions. You allow each one yourself.</p></div>
+          <button class="button outline" id="copy-prompt" type="button">Copy prompt</button>
+        </div>
+        <pre id="agent-prompt" tabindex="0">Set up Orra on this Mac for me. Orra is a free, open source menu bar app for voice dictation and Tab autocomplete that runs on device. Go step by step, and wait for me whenever I need to act.
+
+1. Check that this Mac runs macOS 14 or later. If not, tell me and stop.
+2. Read the latest release from https://api.github.com/repos/sarthak7gupta/orra/releases/latest. Download its .dmg asset with curl and check the file&#x27;s SHA-256 against the asset&#x27;s &quot;digest&quot;. If they differ, delete the file and stop.
+3. If Orra is running, quit it. Mount the DMG, copy Orra.app to /Applications (replace any older copy), then eject the DMG. Run codesign --verify --deep --strict on the installed app.
+4. Open Orra. Don&#x27;t change Gatekeeper settings or remove quarantine flags. If macOS blocks the app, guide me to System Settings → Privacy &amp; Security → Open Anyway.
+5. Guide me through Microphone, Accessibility, Input Monitoring and Speech Recognition, one at a time. I&#x27;ll allow each one myself. Orra&#x27;s Home tab shows the status of each permission.
+6. Ask whether I want Tab autocomplete. If I do, have me open Local Models, install &quot;Qwen 3.5 2B Base (Autocomplete)&quot; (1.27 GB), and turn on Autocomplete. Leave Visual Context off unless I ask for it.
+7. Never ask me for a password or API key in this chat.
+8. Finish with a test: I open Notes, hold Fn, say &quot;Hello from Orra&quot; and release.</pre>
+      </div>
+      <p class="setup-or">Or set it up yourself:</p>
       <ol class="steps" data-fade>
         <li><h3>Allow access</h3><p>Open Orra and follow the prompts for Microphone, Accessibility and Input Monitoring.</p></li>
         <li><h3>Choose a voice engine</h3><p>Start with Apple Speech for on-device dictation. Allow Speech Recognition when prompted.</p></li>
@@ -311,6 +328,6 @@
   <footer class="wrap footbottom">
     <span>© 2026 Orra</span><a href="#top">Back to top ↑</a>
   </footer>
-  <script src="site.js?v=38.2"></script>
+  <script src="site.js?v=38.3"></script>
 </body>
 </html>

@@ -45,13 +45,17 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
 
-    /// Standard Edit + File (⌘W) + App (⌘Q) menu so ⌘W, ⌘C, ⌘V, ⌘A work inside Settings.
+    /// Standard App, File, Edit and Window menus so ⌘W, ⌘C, ⌘V, ⌘A, ⌘M work inside Settings.
     private func installMainMenu() {
         let mainMenu = NSMenu()
 
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "Orra")
-        appMenu.addItem(withTitle: "Open Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        appMenu.addItem(withTitle: "About Orra", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide Orra", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Orra", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
@@ -74,6 +78,14 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
+
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+        NSApp.windowsMenu = windowMenu
 
         NSApp.mainMenu = mainMenu
     }
@@ -224,14 +236,15 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let hosting = NSHostingController(
             rootView: DashboardView(controller: controller)
-                .frame(minWidth: 740, minHeight: 500)
+                .frame(minWidth: 820, minHeight: 560)
         )
         let window = NSWindow(contentViewController: hosting)
         window.title = "Orra Settings"
         window.identifier = NSUserInterfaceItemIdentifier("orra.dashboard")
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 820, height: 560))
+        window.setContentSize(NSSize(width: 980, height: 720))
         window.center()
+        window.setFrameAutosaveName("OrraSettings")
         window.isReleasedWhenClosed = false
         window.isRestorable = false
         window.delegate = self

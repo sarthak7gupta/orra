@@ -99,13 +99,21 @@ public enum AccessibilityBridge {
         return AXIsProcessTrustedWithOptions(options)
     }
 
+    /// True while the Home tab's test box has keyboard focus.
+    @MainActor public static var testAreaFocused = false
+
     @MainActor
     public static func captureFrontmostTarget() -> TargetAppContext {
         let app = NSWorkspace.shared.frontmostApplication
+        var bundleID = app?.bundleIdentifier
+        // Orra blocks its own windows (API key fields). Its test box gets a distinct ID so typing features work there.
+        if testAreaFocused, app?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            bundleID = "app.orra.mac.test-area"
+        }
         return TargetAppContext(
             pid: app?.processIdentifier,
             appName: app?.localizedName,
-            bundleID: app?.bundleIdentifier
+            bundleID: bundleID
         )
     }
 

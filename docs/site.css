@@ -1982,3 +1982,12 @@ dd + dt { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--borde
     37.33%, 100% { opacity: 0; transform: translateY(-.7em); filter: blur(8px); }
   }
 }
+
+.agent-setup { margin-bottom: 40px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--card-subtle); }
+.agent-setup-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; margin-bottom: 16px; }
+.agent-setup-head h3 { margin-bottom: 6px; font-weight: 500; }
+.agent-setup-head p { max-width: 62ch; }
+.agent-setup-head .button { flex: none; }
+#agent-prompt { margin: 0; max-height: 340px; overflow: auto; white-space: pre-wrap; font: 0.82rem/1.6 var(--font-mono); }
+.setup-or { margin-bottom: 8px; color: var(--muted-foreground, inherit); }
+@media (max-width: 760px) { .agent-setup-head { flex-direction: column; } }

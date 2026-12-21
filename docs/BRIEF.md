@@ -105,3 +105,26 @@ To stay under ~15 MB, ~20–30 MB idle RAM, and dead-simple to use, v1.0 will **
 | **M3 — Context, Styles & Mac Craft** | App-aware styles, opt-in `AXUIElement` screen context, Command Mode (`"Hey Orra"`), Dictionary, Snippets, AirPods HFP mic lock, media auto-pause, History & Stats UI. |
 | **M4 — Context-Aware Autocomplete** | Keystroke pause detector, `AXTextField` prefix/suffix reader (skipping `AXSecureTextField`), inline ghost-text + fallback pill `NSPanel`, `Tab`-to-accept / `Esc`-to-dismiss, per-app allow/deny defaults, dedicated fast-model slot. |
 | **M5 — Distribution Polish** | Permissions onboarding, sleep/wake & mic hot-swap hardening, Launch at Login (`SMAppService`), Developer ID signing, notarization, Sparkle updates, MIT `LICENSE` + `README.md`. |
+
+---
+
+## 7. Design plan (Mac app)
+
+- **Archetype:** menu bar extra + floating pill + one Settings window with a sidebar. The real entry points are the global hotkey (hold Fn), Tab in any text field, and the status item menu.
+- **Information architecture:** one level of sidebar pages: Home, History, Styles, Autocomplete, Auto-Correct, Dictionary & Snippets, Local Models, Providers & Mic.
+- **Command map:**
+
+  | Action | Where | Shortcut |
+  |---|---|---|
+  | Dictate | Global | Hold Fn (or Right ⌥) |
+  | Hands-free dictation | Global | Ctrl + Fn, Fn to stop |
+  | Cancel dictation | Global, status menu | Esc |
+  | Accept next suggested word | Any text field | Tab |
+  | Undo an auto-correction | Any text field | ⌫ right after the fix |
+  | Turn Dictation, Text Completion, Visual Context, Auto-Correct on/off | Status menu, Home | — |
+  | Settings | App menu, status menu | ⌘, |
+  | Close / minimize Settings | File, Window menus | ⌘W / ⌘M |
+  | Quit | App menu, status menu | ⌘Q |
+
+- **Empty states:** Home lists missing permissions under "Finish setup" and a test box to try every feature; History shows an empty-state message until the first dictation.
+- **Feeling:** quick and calm. Orra stays out of the way; colour marks features and status, and the accent is Orra pink.
