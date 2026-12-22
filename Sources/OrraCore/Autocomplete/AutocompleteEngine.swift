@@ -72,7 +72,8 @@ public struct AutocompleteSettings: Codable, Sendable, Equatable {
     public var predictWhileTyping: Bool
 
     public var usesLocalBaseModel: Bool {
-        provider == .managed && model == ManagedModel.qwen35Base.id
+        guard provider == .managed, let model = ManagedModel.text(id: model) else { return false }
+        return model.isBaseCompletionModel || model.isCustom
     }
 
     public var predictsAhead: Bool { usesLocalBaseModel && predictWhileTyping }
@@ -384,15 +385,17 @@ public enum AutocompleteEngine {
     /// Constructs the dedicated fast-model LLM provider for autocomplete.
     public static func makeProvider(
         settings: AutocompleteSettings,
+        localOnly: Bool,
         secrets: SecretStoring,
-        session: URLSession = .shared
+        session: URLSession = .provider
     ) throws -> LLMProvider? {
         guard settings.enabled, settings.provider != .none else { return nil }
-        let proxy = OrraSettings(
+        var proxy = OrraSettings(
             llmProvider: settings.provider,
             llmModel: settings.model,
             llmCustomBaseURL: settings.customBaseURL
         )
+        proxy.localOnly = localOnly
         return try ProviderFactory.makeLLM(settings: proxy, secrets: secrets, session: session)
     }
 }

@@ -16,6 +16,20 @@ public final class SettingsStore: @unchecked Sendable {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
             self.baseDirectory = appSupport.appendingPathComponent("Orra", isDirectory: true)
         }
+        // Tighten folders created by earlier builds before anything is saved.
+        restrict(self.baseDirectory, to: 0o700)
+    }
+
+    private func restrict(_ url: URL, to mode: Int) {
+        try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+    }
+
+    /// The owner-only folder protects the file until its own mode is set.
+    private func writePrivate(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        restrict(baseDirectory, to: 0o700)
+        try data.write(to: url, options: [.atomic])
+        restrict(url, to: 0o600)
     }
 
     private var settingsURL: URL { baseDirectory.appendingPathComponent("settings.json") }
@@ -34,7 +48,7 @@ public final class SettingsStore: @unchecked Sendable {
         } catch {
             // Preserve corrupt file for user recovery before falling back to defaults.
             try? FileManager.default.removeItem(at: corruptSettingsBackupURL)
-            try? data.write(to: corruptSettingsBackupURL, options: [.atomic])
+            try? writePrivate(data, to: corruptSettingsBackupURL)
             return OrraSettings()
         }
     }
@@ -45,9 +59,8 @@ public final class SettingsStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         do {
-            try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
             let data = try makeEncoder().encode(settings)
-            try data.write(to: settingsURL, options: [.atomic])
+            try writePrivate(data, to: settingsURL)
             return true
         } catch {
             return false
@@ -71,10 +84,9 @@ public final class SettingsStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         do {
-            try FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-            let capped = Array(history.prefix(Self.maxHistoryEntries))
+            let capped = Array(history.lazy.filter { !$0.sessionOnly }.prefix(Self.maxHistoryEntries))
             let data = try makeEncoder().encode(capped)
-            try data.write(to: historyURL, options: [.atomic])
+            try writePrivate(data, to: historyURL)
             return true
         } catch {
             return false

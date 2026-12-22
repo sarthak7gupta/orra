@@ -39,9 +39,9 @@ The Mac dictation market is split between **$12–15/mo cloud-only subscriptions
 - **Smart lists:** Formats spoken sequences into clean bulleted or numbered lists.
 - **Voice commands:** `new line`, `new paragraph`, and trailing `press enter` (with safe post-paste delay so `Return` never races `Cmd+V`).
 - **Command Mode (`"Hey Orra, ..."`):** Configurable wake phrase. Reads selected text via `AXUIElement` (no clipboard clobbering) to rewrite in place, or generates text when nothing is selected.
-- **Styles & App-Aware Auto-Switching:** Clean, Email, Chat, AI Prompt, Notes, Custom, Raw — automatically mapped by frontmost app (`NSWorkspace`) with per-app overrides (e.g., Slack/Messages → Chat, Mail → Email, Cursor/Ghostty/AI chats → AI Prompt).
+- **Styles & App-Aware Auto-Switching:** Clean, Email, Chat, AI Prompt, Notes, Custom, Raw — automatically mapped by frontmost app (`NSWorkspace`) with per-app overrides (e.g., Slack/Messages → Chat, Mail → Email, Cursor/Ghostty/AI chats → AI Prompt, browsers and documents → Clean). Presets for installed apps are listed and editable; apps are added from Finder, by drop, or by name.
 - **Dictionary & Snippets:** Custom spellings passed as STT hints and applied safely post-transcription (boundary-safe for symbols like `C++`, `.env`, `$`). Spoken triggers expand to multi-line snippets.
-- **Any language:** Auto-detect or pinned language across local and cloud STT engines.
+- **Any language:** Auto-detect, or one or more chosen languages, across local and cloud STT engines.
 
 ### Context-Aware Tab Autocomplete (Opt-In Module)
 - **Inline & Fallback Ghost Text:** Watches typing pauses (250–350 ms debounce, instant cancel on next keystroke), reads text before/after the cursor via `AXUIElement`, and renders inline ghost text at `AXBoundsForRange` when available — gracefully falling back to a compact floating suggestion pill anchored to the focused text field in Electron/web apps.
@@ -92,7 +92,7 @@ To stay under ~15 MB, ~20–30 MB idle RAM, and dead-simple to use, v1.0 will **
 - **Keychain-Only Secrets:** All BYOK API keys stored exclusively in macOS Keychain (`SecItem`), never in `UserDefaults` or plaintext JSON.
 - **Prompt-Injection Defense:** Strict `system` vs. `user` message separation with explicit untrusted-text delimiters before any auto-paste.
 - **Privacy Guardrails:** Hard-skip `AXSecureTextField` (password fields) and excluded apps for both screen context and autocomplete.
-- **Audio & Data Hygiene:** Audio buffered in RAM (16 kHz mono PCM/WAV); no temporary recordings left on disk. Local-only history with configurable retention / instant clear.
+- **Audio & Data Hygiene:** Audio buffered in RAM (16 kHz mono PCM/WAV); no temporary recordings left on disk. Local-only history that can be turned off or cleared instantly.
 
 ---
 
@@ -122,6 +122,8 @@ To stay under ~15 MB, ~20–30 MB idle RAM, and dead-simple to use, v1.0 will **
   | Accept next suggested word | Any text field | Tab |
   | Undo an auto-correction | Any text field | ⌫ right after the fix |
   | Turn Dictation, Text Completion, Visual Context, Auto-Correct on/off | Status menu, Home | — |
+  | Pause / resume Orra, Local Only | Status menu, Home | — |
+  | Edit selected text | Status menu, talk key | ⌃⌥E |
   | Settings | App menu, status menu | ⌘, |
   | Close / minimize Settings | File, Window menus | ⌘W / ⌘M |
   | Quit | App menu, status menu | ⌘Q |

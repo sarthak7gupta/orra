@@ -7,10 +7,29 @@ import os
 public enum ManagedModel: Hashable, Identifiable, Sendable {
     case whisper(LocalWhisperModel)
     case parakeet, qwen35Base, gemma, qwen, llama, mistral
+    /// A file the user picked. Never downloaded, moved or deleted.
+    case custom(path: String, speech: Bool)
 
     public static let speech: [Self] = [.parakeet] + LocalWhisperModel.allCases.map(Self.whisper)
     public static let text: [Self] = [.qwen35Base, .gemma, .qwen, .llama, .mistral]
     public static let all = speech + text
+
+    /// Settings hold either a known model ID or the absolute path of a custom file.
+    public static func text(id: String) -> Self? {
+        id.hasPrefix("/") ? .custom(path: id, speech: false) : text.first { $0.id == id }
+    }
+
+    public static func speech(id: String) -> Self? {
+        id.hasPrefix("/") ? .custom(path: id, speech: true) : speech.first { $0.id == id }
+    }
+
+    public var isCustom: Bool {
+        if case .custom = self { true } else { false }
+    }
+
+    public var isSpeech: Bool {
+        if case .custom(_, let speech) = self { speech } else { Self.speech.contains(self) }
+    }
 
     /// Base (non-instruct) next-token completion model optimized for inline Tab autocomplete.
     public var isBaseCompletionModel: Bool {
@@ -26,6 +45,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         case .qwen: "qwen2.5-0.5b-instruct-q4_k_m"
         case .llama: "Llama-3.2-1B-Instruct-Q4_K_M"
         case .mistral: "Mistral-7B-Instruct-v0.3-Q4_K_M"
+        case .custom(let path, _): path
         }
     }
 
@@ -38,6 +58,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         case .qwen: "Qwen 2.5 0.5B · 491 MB"
         case .llama: "Llama 3.2 1B · 808 MB"
         case .mistral: "Mistral 7B v0.3 · 4.37 GB"
+        case .custom(let path, _): URL(fileURLWithPath: path).lastPathComponent
         }
     }
 
@@ -50,13 +71,14 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         case .qwen: "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
         case .llama: "bartowski/Llama-3.2-1B-Instruct-GGUF"
         case .mistral: "bartowski/Mistral-7B-Instruct-v0.3-GGUF"
+        case .custom: ""
         }
     }
 
     var files: [String] {
         switch self {
         case .parakeet: ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
-        case .whisper: [id]
+        case .whisper, .custom: [id]
         default: [id + ".gguf"]
         }
     }
@@ -68,6 +90,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper: "whisper-cli"
         case .parakeet: "sherpa-onnx-offline"
+        case .custom(_, let speech): speech ? "whisper-cli" : "llama-server"
         default: "llama-completion"
         }
     }
@@ -119,11 +142,16 @@ extension LocalModelManager {
     }
 
     func location(_ model: ManagedModel) -> URL {
-        modelsDirectory.appendingPathComponent(model.id)
+        // Hugging Face's cache and some apps store links to the real file.
+        if case .custom(let path, _) = model { return URL(fileURLWithPath: path).resolvingSymlinksInPath() }
+        return modelsDirectory.appendingPathComponent(model.id)
     }
 
     func file(_ name: String, for model: ManagedModel) -> URL {
-        if case .whisper = model { return location(model) }
+        switch model {
+        case .whisper, .custom: return location(model)
+        default: break
+        }
         return location(model).appendingPathComponent(name)
     }
 
@@ -156,8 +184,10 @@ extension LocalModelManager {
     public func remove(_ model: ManagedModel) throws {
         try beginChange(model)
         defer { endChange(model) }
-        try checkDestination(model)
-        try FileManager.default.removeItem(at: location(model))
+        if !model.isCustom {
+            try checkDestination(model)
+            try FileManager.default.removeItem(at: location(model))
+        }
         removeUnusedEngine(model)
     }
 
@@ -179,6 +209,10 @@ extension LocalModelManager {
         defer { endChange(model) }
         progress(.checking)
         try Task.checkCancellation()
+        if model.isCustom {
+            let size = max(1, engineSize(model) ?? 0)
+            return try await ensureEngine(model) { progress(.downloading(received: min($0, size), total: size)) }
+        }
         try checkDestination(model)
         let meta = URL(string: "https://huggingface.co/api/models/\(model.repository)?blobs=true")!
         let (data, response) = try await session.data(for: URLRequest(url: meta, cachePolicy: .reloadIgnoringLocalCacheData))

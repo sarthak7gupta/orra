@@ -6,6 +6,7 @@ public enum PillDisplayState: Equatable {
     case listening(handsFree: Bool, stopKeyLabel: String = "Fn")
     case transcribing
     case polishing
+    case editing
     case notice(String)
     case error(String)
 }
@@ -106,6 +107,7 @@ public final class FloatingPillController {
         pill.isOpaque = false
         pill.backgroundColor = .clear
         pill.hasShadow = true
+        pill.appearance = NSAppearance(named: .darkAqua)
         pill.ignoresMouseEvents = true
         pill.hidesOnDeactivate = false
 
@@ -141,14 +143,13 @@ private struct FloatingPillView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
         .frame(minWidth: 160, maxWidth: 312, minHeight: 42)
-        .background(
+        // Keeps white text readable when the glass sits over a white page.
+        .background(.black.opacity(0.5), in: Capsule())
+        .floatingGlass(in: Capsule()) {
             Capsule()
-                .fill(Color.black.opacity(0.88))
-                .overlay(
-                    Capsule()
-                        .strokeBorder(borderColor, lineWidth: 1)
-                )
-        )
+                .fill(Color.black.opacity(0.76))
+                .overlay(Capsule().strokeBorder(borderColor, lineWidth: 1))
+        }
         .foregroundStyle(.white)
     }
 
@@ -159,7 +160,7 @@ private struct FloatingPillView: View {
             Circle()
                 .fill(handsFree ? Color.orange : Color.pink)
                 .frame(width: 8, height: 8)
-        case .transcribing, .polishing:
+        case .transcribing, .polishing, .editing:
             ProgressView()
                 .controlSize(.small)
                 .tint(.white)
@@ -204,6 +205,10 @@ private struct FloatingPillView: View {
 
         case .polishing:
             Text("Polishing…")
+                .font(.system(size: 12, weight: .medium))
+
+        case .editing:
+            Text("Editing…")
                 .font(.system(size: 12, weight: .medium))
 
         case .notice(let msg), .error(let msg):

@@ -11,16 +11,26 @@ UNIVERSAL="${UNIVERSAL:-}"
 
 cd "$ROOT_DIR"
 
+# SwiftPM 6.4 stamps the deployment target as the SDK version, and macOS then turns off
+# Liquid Glass for the app. Passing the SDK to the linker records the real version.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_FLAGS=(-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK")
+
 if [ "$BUILD_CONFIG" = "release" ] && [ "${UNIVERSAL:-1}" = "1" ]; then
     ARCHS="arm64 x86_64" "$ROOT_DIR/scripts/build-engines.sh"
-    swift build -c release --arch arm64 --arch x86_64
+    swift build -c release --arch arm64 --arch x86_64 "${SDK_FLAGS[@]}"
     BIN_DIR="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
     BIN_PATH="$BIN_DIR/OrraMac"
 else
     "$ROOT_DIR/scripts/build-engines.sh"
-    swift build -c "$BUILD_CONFIG"
+    swift build -c "$BUILD_CONFIG" "${SDK_FLAGS[@]}"
     BIN_DIR="$(swift build -c "$BUILD_CONFIG" --show-bin-path)"
     BIN_PATH="$BIN_DIR/OrraMac"
+fi
+
+if vtool -show-build "$BIN_PATH" | awk '$1 == "sdk" && $2 < 26 { old = 1 } END { exit !old }'; then
+    echo "Error: $BIN_PATH was linked as a pre-macOS 26 app, so Liquid Glass would be off." >&2
+    exit 1
 fi
 
 rm -rf "$APP_DIR"

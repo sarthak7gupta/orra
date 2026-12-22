@@ -124,7 +124,7 @@ extension LocalModelManager {
 
     func removeUnusedEngine(_ model: ManagedModel) {
         for name in model.engines {
-            guard !ManagedModel.all.contains(where: { $0.engines.contains(name) && installed($0) }) else { continue }
+            guard !knownModels.contains(where: { $0.engines.contains(name) && installed($0) }) else { continue }
             let url = engineURL(named: name)
             if (try? FileManager.default.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.type] as? FileAttributeType) == .typeDirectory {
                 _ = unlink(url.path)

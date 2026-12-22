@@ -65,6 +65,58 @@ struct SettingsStoreTests {
         #expect(loadedHistory.first?.finalText == "final 0")
     }
 
+    @Test("Settings and history are readable only by their owner, including files from older builds")
+    func privatePermissions() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func mode(_ url: URL) throws -> Int? {
+            try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        }
+        let history = dir.appendingPathComponent("history.json")
+        try Data("[]".utf8).write(to: history)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: history.path)
+        let store = SettingsStore(baseDirectory: dir)
+        #expect(try mode(dir) == 0o700)
+        #expect(store.saveHistory([]) && store.saveSettings(OrraSettings()))
+        #expect(try mode(history) == 0o600)
+        #expect(try mode(dir.appendingPathComponent("settings.json")) == 0o600)
+    }
+
+    @Test("Dictations made with history off are never written, even when other entries are saved or deleted")
+    func sessionOnlyHistory() throws {
+        let old = try JSONDecoder().decode(OrraSettings.self, from: Data("{}".utf8))
+        #expect(old.saveHistory)
+        var off = OrraSettings()
+        off.saveHistory = false
+        #expect(try !JSONDecoder().decode(OrraSettings.self, from: JSONEncoder().encode(off)).saveHistory)
+
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = SettingsStore(baseDirectory: dir)
+        let saved = (0..<500).map { HistoryEntry(rawText: "r\($0)", finalText: "f\($0)", style: .clean, durationSeconds: 1) }
+        var secret = HistoryEntry(rawText: "private", finalText: "private", style: .clean, durationSeconds: 1)
+        secret.sessionOnly = true
+        // A session-only entry must not push a saved one past the limit either.
+        #expect(store.saveHistory([secret] + saved))
+        #expect(store.loadHistory().map(\.id) == saved.map(\.id))
+        let remaining = try #require(store.deleteHistoryEntry(id: saved[0].id, from: [secret] + saved))
+        #expect(remaining.first == secret)
+        let onDisk = try String(contentsOf: dir.appendingPathComponent("history.json"), encoding: .utf8)
+        #expect(!onDisk.contains("private"))
+    }
+
+    @Test("Launch removes abandoned inference files and nothing else")
+    func abandonedTempFiles() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let abandoned = ["wav", "txt", "gbnf"].map { "orra-\(UUID().uuidString).\($0)" }
+        let kept = ["orra-notes.txt", "orra-\(UUID().uuidString).pdf", "\(UUID().uuidString).wav"]
+        for name in abandoned + kept { try Data("x".utf8).write(to: dir.appendingPathComponent(name)) }
+        InferenceTempFiles.removeAbandoned(in: dir)
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == Set(kept))
+    }
+
     @Test("Deleting a search result preserves duplicates and unrelated entries after reopening")
     func deleteHistoryEntry() throws {
         let dir = makeTempDir()

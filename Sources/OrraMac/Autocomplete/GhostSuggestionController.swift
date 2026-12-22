@@ -125,12 +125,22 @@ private struct GhostSuggestionView: View {
         }
         .padding(.horizontal, model.isInlineAtCaret ? 0 : 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background {
-            if !model.isInlineAtCaret {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(.regularMaterial)
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.32)))
-            }
+        .modifier(GhostBackground(isVisible: !model.isInlineAtCaret))
+    }
+}
+
+/// Inline ghost text sits in the user's document, so only the detached bubble gets glass.
+private struct GhostBackground: ViewModifier {
+    let isVisible: Bool
+
+    func body(content: Content) -> some View {
+        if isVisible {
+            let shape = RoundedRectangle(cornerRadius: 10)
+            content
+                .floatingGlass(in: shape) { shape.fill(.regularMaterial) }
+                .overlay(shape.strokeBorder(.secondary.opacity(0.32)))
+        } else {
+            content
         }
     }
 }

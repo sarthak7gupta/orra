@@ -23,24 +23,23 @@ public struct AppleSpeechSTTProvider: STTProvider {
         }
     }
 
-    public static func supportsOnDevice(language: String? = nil) -> Bool {
-        let locale = resolvedLocale(for: language)
+    public static func supportsOnDevice(languages: [String] = []) -> Bool {
+        let locale = resolvedLocale(for: languages)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
             return false
         }
         return recognizer.supportsOnDeviceRecognition
     }
 
-    public static func resolvedLocale(for language: String?) -> Locale {
-        if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
-            return Locale(identifier: language)
-        }
-        return Locale.current
+    /// A recognizer listens for one language: the Mac's own if selected, else the first.
+    public static func resolvedLocale(for languages: [String]) -> Locale {
+        let own = Locale.current.language.languageCode?.identifier
+        return (languages.first { SpeechLanguage.base($0) == own } ?? languages.first).map(Locale.init(identifier:)) ?? .current
     }
 
     public func transcribe(
         audio: AudioCaptureResult,
-        language: String?,
+        languages: [String],
         hintPrompt: String?
     ) async throws -> String {
         guard !audio.samples.isEmpty else {
@@ -50,7 +49,7 @@ public struct AppleSpeechSTTProvider: STTProvider {
             throw OrraError.speechPermissionDenied
         }
 
-        let locale = Self.resolvedLocale(for: language)
+        let locale = Self.resolvedLocale(for: languages)
         guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
             throw OrraError.onDeviceSpeechUnavailable(locale.identifier)
         }

@@ -55,7 +55,16 @@ public enum AppContextResolver {
         "com.bitwarden.desktop",
         "com.dashlane.dashlanephonefinal",
         "com.lastpass.LastPass",
-        "com.apple.Passwords"
+        "com.apple.Passwords",
+        "org.keepassxc.keepassxc",
+        "me.proton.pass.electron",
+        "com.markmcguill.strongbox",
+        "com.markmcguill.strongbox.pro",
+        "in.sinew.Enpass-Desktop",
+        "in.sinew.Enpass-Desktop.App",
+        "com.keepersecurity.passwordmanager",
+        "com.callpod.keepermac.lite",
+        "com.nordsec.nordpass"
     ]
 
     /// Built-in app-aware style defaults when `appAwareStylesEnabled` is on.
@@ -66,11 +75,17 @@ public enum AppContextResolver {
         "com.hnc.Discord": .chat,
         "net.whatsapp.WhatsApp": .chat,
         "ru.keepcoder.Telegram": .chat,
+        "com.microsoft.teams2": .chat,
+        "org.whispersystems.signal-desktop": .chat,
+        "us.zoom.xos": .chat,
         // Email
         "com.apple.mail": .email,
         "com.readdle.smartemail-Mac": .email,
         "com.mimestream.Mimestream": .email,
-        "com.superhuman.Superhuman": .email,
+        "com.superhuman.electron": .email,
+        "com.superhuman.mail": .email,
+        "com.microsoft.Outlook": .email,
+        "org.mozilla.thunderbird": .email,
         // AI & Developer tools
         "com.todesktop.230313mzl4w4u92": .aiPrompt, // Cursor
         "com.microsoft.VSCode": .aiPrompt,
@@ -80,11 +95,46 @@ public enum AppContextResolver {
         "com.googlecode.iterm2": .aiPrompt,
         "com.anthropic.claudefordesktop": .aiPrompt,
         "com.openai.chat": .aiPrompt,
+        "com.openai.codex": .aiPrompt, // ChatGPT, newer builds
+        "com.google.GeminiMacOS": .aiPrompt,
+        "ai.perplexity.macv3": .aiPrompt,
+        "com.qwen.chat": .aiPrompt,
+        "ai.elementlabs.lmstudio": .aiPrompt,
+        "jan.ai.app": .aiPrompt,
+        "com.t3tools.t3code": .aiPrompt,
+        "com.google.antigravity": .aiPrompt,
+        "com.google.antigravity-ide": .aiPrompt,
+        "dev.zed.Zed": .aiPrompt,
+        "dev.warp.Warp-Stable": .aiPrompt,
+        "net.kovidgoyal.kitty": .aiPrompt,
+        "com.github.wez.wezterm": .aiPrompt,
+        "org.alacritty": .aiPrompt,
+        // Browsers: any kind of writing, so plain cleanup
+        "com.apple.Safari": .clean,
+        "com.google.Chrome": .clean,
+        "company.thebrowser.Browser": .clean, // Arc
+        "company.thebrowser.dia": .clean,
+        "com.ardia.browser": .clean,
+        "org.mozilla.firefox": .clean,
+        "com.microsoft.edgemac": .clean,
+        "com.brave.Browser": .clean,
+        "com.operasoftware.Opera": .clean,
+        "com.vivaldi.Vivaldi": .clean,
+        "app.zen-browser.zen": .clean,
+        "com.kagi.kagimacOS": .clean, // Orion
+        "com.duckduckgo.macos.browser": .clean,
+        // Documents
+        "com.apple.Pages": .clean,
+        "com.apple.TextEdit": .clean,
+        "com.microsoft.Word": .clean,
         // Notes
         "com.apple.Notes": .notes,
         "md.obsidian": .notes,
         "notion.id": .notes,
-        "net.shinyfrog.bear": .notes
+        "net.shinyfrog.bear": .notes,
+        "com.apple.Stickies": .notes,
+        "com.lukilabs.lukiapp": .notes, // Craft
+        "com.evernote.Evernote": .notes
     ]
 
     public static func isExcluded(bundleID: String?, userExcluded: [String]) -> Bool {

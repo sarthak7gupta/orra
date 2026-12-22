@@ -92,8 +92,7 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func observeRecordingState() {
         withObservationTracking {
-            let recording = controller.isRecording
-            updateStatusIcon(isRecording: recording)
+            updateStatusIcon(isRecording: controller.isRecording, isPaused: controller.settings.paused)
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.observeRecordingState()
@@ -101,9 +100,9 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func updateStatusIcon(isRecording: Bool) {
-        let symbol = isRecording ? "waveform.circle.fill" : "waveform"
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Orra")
+    private func updateStatusIcon(isRecording: Bool, isPaused: Bool) {
+        let symbol = isPaused ? "pause.circle" : isRecording ? "waveform.circle.fill" : "waveform"
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: isPaused ? "Orra, paused" : "Orra")
         image?.isTemplate = true
         statusItem?.button?.image = image
     }
@@ -132,6 +131,8 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func showContextMenu(from button: NSStatusBarButton) {
         let menu = NSMenu()
+        // Otherwise AppKit re-enables every item that has a target.
+        menu.autoenablesItems = false
         let status = NSMenuItem(title: "Orra — \(controller.statusText)", action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
@@ -140,6 +141,7 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let toggleTitle = controller.isRecording ? "Stop Dictation" : "Start Dictation"
         let toggleItem = NSMenuItem(title: toggleTitle, action: #selector(toggleDictationAction), keyEquivalent: "")
         toggleItem.target = self
+        toggleItem.isEnabled = !controller.settings.paused
         menu.addItem(toggleItem)
 
         if controller.isRecording || controller.isProcessing {
@@ -147,6 +149,13 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             cancelItem.target = self
             menu.addItem(cancelItem)
         }
+        let editItem = NSMenuItem(title: "Edit Selected Text…", action: #selector(editSelectionAction), keyEquivalent: "e")
+        editItem.keyEquivalentModifierMask = [.control, .option]
+        editItem.target = self
+        editItem.isEnabled = !controller.settings.paused && controller.settings.editEnabled
+        menu.addItem(editItem)
+        menu.addItem(.separator())
+        addPauseItems(to: menu)
         menu.addItem(.separator())
 
         let dictationItem = NSMenuItem(title: "Voice Dictation", action: #selector(toggleDictationEnabledAction), keyEquivalent: "")
@@ -163,7 +172,7 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         visualItem.target = self
         visualItem.indentationLevel = 1
         visualItem.state = controller.settings.autocomplete.visualContextEnabled ? .on : .off
-        // Only on-device Qwen receives screen text.
+        // Only an on-device model receives screen text.
         visualItem.isEnabled = controller.settings.autocomplete.enabled && controller.settings.autocomplete.usesLocalBaseModel
         menu.addItem(visualItem)
 
@@ -171,6 +180,11 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         autocorrectItem.target = self
         autocorrectItem.state = controller.settings.autocorrect.enabled ? .on : .off
         menu.addItem(autocorrectItem)
+
+        let localOnlyItem = NSMenuItem(title: "Local Only", action: #selector(toggleLocalOnlyAction), keyEquivalent: "")
+        localOnlyItem.target = self
+        localOnlyItem.state = controller.settings.localOnly ? .on : .off
+        menu.addItem(localOnlyItem)
         menu.addItem(.separator())
 
         let openItem = NSMenuItem(title: "Open Settings…", action: #selector(openSettingsAction), keyEquivalent: ",")
@@ -192,6 +206,80 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func cancelDictationAction() {
         controller.cancelEverything()
+    }
+
+    @objc private func editSelectionAction() {
+        // Let this menu close before the next one opens.
+        DispatchQueue.main.async { [controller] in controller.showEditMenu() }
+    }
+
+    private func addPauseItems(to menu: NSMenu) {
+        if controller.settings.paused {
+            let resume = NSMenuItem(title: "Resume Orra", action: #selector(togglePausedAction), keyEquivalent: "")
+            resume.target = self
+            menu.addItem(resume)
+            return
+        }
+        let everywhere = pauseMenu("Pause Orra", app: nil)
+        let indefinite = NSMenuItem(title: "Until I Resume", action: #selector(togglePausedAction), keyEquivalent: "")
+        indefinite.target = self
+        everywhere.submenu?.addItem(.separator())
+        everywhere.submenu?.addItem(indefinite)
+        menu.addItem(everywhere)
+
+        // The status menu doesn't activate Orra, so this is still the app the user was in.
+        let front = NSWorkspace.shared.frontmostApplication
+        let current = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : front?.bundleIdentifier
+        if controller.settings.pauseEnd(in: current) == nil {
+            let item = pauseMenu("Pause in \(current == nil ? "Current App" : front?.localizedName ?? "Current App")", app: current)
+            item.isEnabled = current != nil
+            menu.addItem(item)
+        }
+        for app in controller.settings.appPauses.keys.sorted() {
+            guard let end = controller.settings.pauseEnd(in: app) else { continue }
+            let name = InstalledApps.name(for: app) ?? app
+            let resume = NSMenuItem(title: "Resume in \(name) (paused until \(AppController.time(end)))",
+                                    action: #selector(resumeAppAction(_:)), keyEquivalent: "")
+            resume.target = self
+            resume.representedObject = app
+            menu.addItem(resume)
+        }
+    }
+
+    private func pauseMenu(_ title: String, app: String?) -> NSMenuItem {
+        let submenu = NSMenu()
+        for length in PauseLength.allCases {
+            let item = NSMenuItem(title: length.title, action: #selector(pauseAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = length.rawValue
+            item.representedObject = app
+            submenu.addItem(item)
+        }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func pauseAction(_ sender: NSMenuItem) {
+        guard let end = PauseLength(rawValue: sender.tag)?.end() else { return }
+        if let app = sender.representedObject as? String {
+            controller.pause(app: app, until: end)
+        } else {
+            controller.setPaused(true, until: end)
+        }
+    }
+
+    @objc private func resumeAppAction(_ sender: NSMenuItem) {
+        guard let app = sender.representedObject as? String else { return }
+        controller.pause(app: app, until: nil)
+    }
+
+    @objc private func togglePausedAction() {
+        controller.setPaused(!controller.settings.paused)
+    }
+
+    @objc private func toggleLocalOnlyAction() {
+        controller.setLocalOnly(!controller.settings.localOnly)
     }
 
     @objc private func toggleDictationEnabledAction() {
@@ -241,7 +329,7 @@ final class OrraAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let window = NSWindow(contentViewController: hosting)
         window.title = "Orra Settings"
         window.identifier = NSUserInterfaceItemIdentifier("orra.dashboard")
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window.setContentSize(NSSize(width: 980, height: 720))
         window.center()
         window.setFrameAutosaveName("OrraSettings")

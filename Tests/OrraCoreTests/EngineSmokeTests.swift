@@ -24,8 +24,8 @@ func engineSmoke() async throws {
         #expect(changed && manager.installed(model))
         let helper = try manager.verifiedEngine(model)
         let probe: ModelProbe = model == .gemma ? .text(.managed, model.id, "") :
-            .speech(model == .parakeet ? .parakeet : .localWhisper, model.id, "", "en")
-        try await probe.run(secrets: KeychainStore(), manager: manager)
+            .speech(model == .parakeet ? .parakeet : .localWhisper, model.id, "", ["en"])
+        try await probe.run(localOnly: true, secrets: KeychainStore(), manager: manager)
         let repeated = try await manager.install(model) { _ in }
         #expect(!repeated)
         if model == .gemma {
@@ -39,7 +39,7 @@ func engineSmoke() async throws {
             } else {
                 engine = try LocalWhisperSTTProvider(modelURL: manager.location(model), executablePath: helper.path)
             }
-            let text = try await engine.transcribe(audio: audio, language: "en", hintPrompt: nil)
+            let text = try await engine.transcribe(audio: audio, languages: ["en"], hintPrompt: nil)
             #expect(text.lowercased().contains("country"))
         }
         try manager.remove(model)

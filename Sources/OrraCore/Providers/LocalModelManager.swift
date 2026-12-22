@@ -17,6 +17,14 @@ public final class LocalModelManager: @unchecked Sendable {
     private let lock = NSLock()
     let catalog: EngineCatalog?
     private var changing = Set<String>()
+    private var custom = Set<ManagedModel>()
+
+    /// Files from other apps that still need an engine.
+    public func setCustomModels(_ models: [CustomModel]) {
+        lock.withLock { custom = Set(models.map(\.managed)) }
+    }
+
+    var knownModels: [ManagedModel] { ManagedModel.all + lock.withLock { custom } }
 
     func beginChange(_ model: ManagedModel) throws {
         guard lock.withLock({ changing.insert(model.engine).inserted }) else {
@@ -72,71 +80,6 @@ public final class LocalModelManager: @unchecked Sendable {
             try FileManager.default.removeItem(at: url)
             removeUnusedEngine(.whisper(model))
         }
-    }
-
-    /// Downloads a Whisper GGML model into a sibling `.part` file, verifies HTTP 200 + size + optional SHA-256,
-    /// and atomically replaces the destination file without ever destroying an existing valid model on failure.
-    public func download(
-        _ model: LocalWhisperModel,
-        expectedSHA256: String? = nil,
-        minimumBytes: Int64 = LocalModelManager.minimumModelSizeBytes,
-        onProgress: (@Sendable (Double) -> Void)? = nil
-    ) async throws -> URL {
-        try FileManager.default.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
-        try beginChange(.whisper(model))
-        defer { endChange(.whisper(model)) }
-        let destination = modelURL(for: model)
-        let downloadID = UUID()
-
-        let (stagedURL, response) = try await downloadWithProgress(
-            from: model.downloadURL,
-            model: .whisper(model),
-            downloadID: downloadID,
-            onProgress: { received, expected in
-                if expected > 0 { onProgress?(min(1, Double(received) / Double(expected))) }
-            }
-        )
-        defer { try? FileManager.default.removeItem(at: stagedURL) }
-
-        try Task.checkCancellation()
-
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw OrraError.networkError("Model download failed (expected HTTP 200, got \(code)).")
-        }
-
-        let attrs = try FileManager.default.attributesOfItem(atPath: stagedURL.path)
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        guard size >= minimumBytes else {
-            throw OrraError.networkError("Downloaded model file is incomplete (\(size) bytes).")
-        }
-
-        if let expectedSHA256 = expectedSHA256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-           !expectedSHA256.isEmpty {
-            let actual = try Self.sha256Hex(ofFileAt: stagedURL)
-            guard actual == expectedSHA256 else {
-                throw OrraError.networkError("Model integrity verification failed (SHA-256 mismatch).")
-            }
-        }
-
-        try Task.checkCancellation()
-
-        if FileManager.default.fileExists(atPath: destination.path) {
-            _ = try FileManager.default.replaceItemAt(destination, withItemAt: stagedURL)
-        } else {
-            try FileManager.default.moveItem(at: stagedURL, to: destination)
-        }
-
-        onProgress?(1.0)
-        return destination
-    }
-
-    public func cancelDownload(_ model: LocalWhisperModel) {
-        lock.lock()
-        let active = activeDownloads.removeValue(forKey: .whisper(model))
-        lock.unlock()
-        active?.observation?.invalidate()
-        active?.task.cancel()
     }
 
     public static func sha256Hex(ofFileAt url: URL) throws -> String {
@@ -272,7 +215,7 @@ public struct LocalWhisperSTTProvider: STTProvider {
 
     public func transcribe(
         audio: AudioCaptureResult,
-        language: String?,
+        languages: [String],
         hintPrompt: String?
     ) async throws -> String {
         let tempWAV = FileManager.default.temporaryDirectory
@@ -295,19 +238,56 @@ public struct LocalWhisperSTTProvider: STTProvider {
             "-nt", // no timestamps
             "-np"  // no prints except result
         ]
-        if let rawLang = language?.trimmingCharacters(in: .whitespacesAndNewlines), !rawLang.isEmpty {
-            // Normalize locale codes like "en-US" -> "en" for whisper-cli.
-            let normalized = rawLang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? rawLang
-            args += ["-l", normalized.lowercased()]
-        } else {
-            args += ["-l", "auto"]
-        }
         if let hintPrompt = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hintPrompt.isEmpty {
             args += ["--prompt", hintPrompt]
         }
 
-        let result = try await runLocalEngine(executablePath, args, timeout: timeoutSeconds)
-        return result.replacingOccurrences(of: "[BLANK_AUDIO]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let wanted = languages.map(SpeechLanguage.base)
+        guard wanted.count > 1 else {
+            return try await run(args + ["-l", wanted.first ?? "auto"])
+        }
+
+        // Detection can land on a language nobody chose, mostly in short clips. Then try the chosen ones.
+        let report = tempWAV.deletingPathExtension().appendingPathExtension("json")
+        guard FileManager.default.createFile(atPath: report.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw OrraError.audioCaptureFailed("Failed to create temporary audio buffer for local Whisper.")
+        }
+        defer { try? FileManager.default.removeItem(at: report) }
+        args += ["-ojf", "-of", report.deletingPathExtension().path]
+        let detected = try await run(args + ["-l", "auto"])
+        guard let language = WhisperReport(report)?.result.language, !wanted.contains(language) else { return detected }
+        var best = (text: detected, confidence: -1.0)
+        // shortcut: the first 3 chosen languages, rank them by detection probability if whisper-cli ever reports it
+        for language in wanted.prefix(3) {
+            let text = try await run(args + ["-l", language])
+            if let confidence = WhisperReport(report)?.confidence, confidence > best.confidence { best = (text, confidence) }
+        }
+        return best.text
+    }
+
+    private func run(_ args: [String]) async throws -> String {
+        try await runLocalEngine(executablePath, args, timeout: timeoutSeconds)
+            .replacingOccurrences(of: "[BLANK_AUDIO]", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private struct WhisperReport: Decodable {
+        struct Result: Decodable { let language: String }
+        struct Segment: Decodable { let tokens: [Token] }
+        struct Token: Decodable { let p: Double }
+        let result: Result
+        let transcription: [Segment]
+
+        var confidence: Double {
+            let values = transcription.flatMap(\.tokens).map(\.p)
+            return values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)
+        }
+
+        init?(_ file: URL) {
+            // A token can end inside a multi-byte character, which is not valid UTF-8 on its own.
+            guard let data = try? Data(contentsOf: file),
+                  let report = try? JSONDecoder().decode(Self.self, from: Data(String(decoding: data, as: UTF8.self).utf8)) else { return nil }
+            self = report
+        }
     }
 }
 

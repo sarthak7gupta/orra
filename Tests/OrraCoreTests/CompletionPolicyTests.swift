@@ -130,6 +130,45 @@ struct CompletionPolicyTests {
     }
 }
 
+@Test("Launch stops a server orphaned by a crash and leaves a live one alone", .timeLimit(.minutes(1)))
+func orphanedServer() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let manager = LocalModelManager(baseDirectory: root)
+    let helper = manager.engineURL(named: "llama-server")
+    try FileManager.default.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/bin/sleep"), to: helper)
+    // macOS kills a copied system binary until it is signed again.
+    let sign = Process()
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", helper.path]
+    sign.standardError = FileHandle.nullDevice
+    try sign.run()
+    sign.waitUntilExit()
+
+    let live = Process()
+    live.executableURL = helper
+    live.arguments = ["30"]
+    try live.run()
+    defer { live.terminate() }
+
+    // The shell exits at once, so launchd adopts its child.
+    let shell = Process(), output = Pipe()
+    shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+    shell.arguments = ["-c", "\"$0\" 30 >/dev/null 2>&1 & echo $!", helper.path]
+    shell.standardOutput = output
+    try shell.run()
+    shell.waitUntilExit()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let orphan = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+    #expect(kill(orphan, 0) == 0)
+
+    manager.terminateOrphanedServer()
+    for _ in 0..<100 where kill(orphan, 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(kill(orphan, 0) != 0)
+    #expect(live.isRunning)
+}
+
 @Test("Installing Qwen verifies both helpers, repairs the warm server, and keeps shared helpers on removal")
 func completionHelperInstall() async throws {
     let fm = FileManager.default

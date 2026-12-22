@@ -63,7 +63,7 @@ public final class AutocorrectCoordinator {
         guard AutocorrectEngine.isAppAllowed(
             bundleID: target.bundleID,
             autocorrectSettings: settings.autocorrect,
-            userExcludedBundleIDs: settings.excludedBundleIDs
+            userExcludedBundleIDs: settings.blockedBundleIDs()
         ), let pid = target.pid else {
             resetBuffer()
             return false

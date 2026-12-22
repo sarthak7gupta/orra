@@ -46,6 +46,8 @@ public final class GlobalHotkeyMonitor {
     /// Optional hook for Tab-autocomplete keystroke handling (only called when `isActiveTap == true` and not dictating).
     /// Returns `true` to consume the keystroke (e.g., Tab to accept or Esc to dismiss ghost text).
     public var onTypingEvent: ((TypingKeyEvent) -> Bool)?
+    /// Control-Option-E. Only called when the tap can consume the key.
+    public var onEditShortcut: (() -> Void)?
     /// Called on global mouse-down or scroll events so stale ghost suggestions dismiss immediately.
     public var onPointerEvent: (() -> Void)?
 
@@ -280,6 +282,10 @@ public final class GlobalHotkeyMonitor {
                 if action != .none {
                     emitActionAsync(action)
                 }
+            } else if isActiveTap, let onEditShortcut, keyCode == Int64(kVK_ANSI_E),
+                      event.flags.intersection([.maskControl, .maskAlternate, .maskCommand, .maskShift]) == [.maskControl, .maskAlternate] {
+                DispatchQueue.main.async { onEditShortcut() }
+                return true
             } else if isActiveTap, let onTypingEvent {
                 if onTypingEvent(TypingKeyEvent(keyCode: keyCode, flags: event.flags, characters: chars)) {
                     return true

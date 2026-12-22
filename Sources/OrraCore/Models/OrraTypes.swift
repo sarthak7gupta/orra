@@ -136,6 +136,10 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     public var isLocal: Bool {
         self == .appleSpeech || self == .localWhisper || self == .parakeet
     }
+
+    public func staysOnMac(model: String, endpoint: String) -> Bool {
+        isLocal || self == .customOpenAI && EndpointValidator.staysOnMac(model: model, endpoint: endpoint, fallback: defaultBaseURL)
+    }
 }
 
 public enum LocalWhisperModel: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -155,9 +159,6 @@ public enum LocalWhisperModel: String, CaseIterable, Codable, Sendable, Identifi
         }
     }
 
-    public var downloadURL: URL {
-        URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(rawValue)")!
-    }
 }
 
 public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -221,6 +222,15 @@ public enum LLMProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         default: return true
         }
     }
+
+    public func staysOnMac(model: String, endpoint: String) -> Bool {
+        switch self {
+        case .none, .managed: return true
+        case .ollama: return EndpointValidator.staysOnMac(model: model, endpoint: "", fallback: defaultBaseURL)
+        case .customOpenAI: return EndpointValidator.staysOnMac(model: model, endpoint: endpoint, fallback: defaultBaseURL)
+        case .groq, .openAI, .anthropic, .gemini, .xAI: return false
+        }
+    }
 }
 
 public struct DictionaryEntry: Codable, Sendable, Identifiable, Equatable {
@@ -255,6 +265,12 @@ public struct HistoryEntry: Codable, Sendable, Identifiable, Equatable {
     public var style: DictationStyle
     public var durationSeconds: Double
     public var wasCommandMode: Bool
+    /// Recorded while history was off: listed until Orra quits, never encoded or written to disk.
+    public var sessionOnly = false
+
+    private enum CodingKeys: String, CodingKey {
+        case id, timestamp, rawText, finalText, style, durationSeconds, wasCommandMode
+    }
 
     public init(
         id: UUID = UUID(),
@@ -293,7 +309,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var style: DictationStyle
     public var insertionMode: DictationInsertionMode
     public var customStylePrompt: String
-    public var language: String // "" means auto-detect
+    public var languages: [String] // Empty means detect automatically
     public var wakePhrase: String
     public var preserveClipboard: Bool
     public var preferredMicUID: String // "" means system default
@@ -301,6 +317,16 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var autoDuckAudio: Bool
     public var appAwareStylesEnabled: Bool
     public var includeScreenContext: Bool
+    public var saveHistory = true
+    /// Blocks every provider that would send audio or text off this Mac. Enforced in ProviderFactory.
+    public var localOnly = false
+    public var paused = false
+    /// Nil while paused means until the user resumes.
+    public var pausedUntil: Date?
+    /// Bundle ID to the end of its pause.
+    public var appPauses: [String: Date] = [:]
+    public var editEnabled = true
+    public var customModels: [CustomModel] = []
     public var appStyleRules: [AppStyleRule]
     public var excludedBundleIDs: [String]
     public var autocomplete: AutocompleteSettings
@@ -321,7 +347,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         style: DictationStyle = .clean,
         insertionMode: DictationInsertionMode = .allAtOnce,
         customStylePrompt: String = "",
-        language: String = "",
+        languages: [String] = [],
         wakePhrase: String = "Hey Orra",
         preserveClipboard: Bool = true,
         preferredMicUID: String = "",
@@ -347,7 +373,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.style = style
         self.insertionMode = insertionMode
         self.customStylePrompt = customStylePrompt
-        self.language = language
+        self.languages = languages
         self.wakePhrase = wakePhrase
         self.preserveClipboard = preserveClipboard
         self.preferredMicUID = preferredMicUID
@@ -366,13 +392,16 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case dictationEnabled, triggerKey, sttProvider, sttModel, sttCustomBaseURL
         case llmProvider, llmModel, llmCustomBaseURL
-        case style, insertionMode, customStylePrompt, language, wakePhrase
+        case style, insertionMode, customStylePrompt, languages, wakePhrase
         case preserveClipboard, preferredMicUID
         case avoidBluetoothHFP, autoDuckAudio
-        case appAwareStylesEnabled, includeScreenContext
+        case appAwareStylesEnabled, includeScreenContext, saveHistory, localOnly, paused, pausedUntil, appPauses, editEnabled
         case appStyleRules, excludedBundleIDs, autocomplete, autocorrect
-        case dictionary, snippets
+        case dictionary, snippets, customModels
     }
+
+    /// Before multi-select this was one text field, where some people typed "en, es".
+    private enum OldKeys: String, CodingKey { case language }
 
     /// Forward-compatible decoder: missing keys or unknown enum values fall back to safe defaults
     /// rather than wiping the user's settings, dictionary, and snippets across app upgrades.
@@ -400,7 +429,10 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         let rawInsertion = try c.decodeIfPresent(String.self, forKey: .insertionMode)
         self.insertionMode = rawInsertion.flatMap(DictationInsertionMode.init(rawValue:)) ?? defaults.insertionMode
         self.customStylePrompt = try c.decodeIfPresent(String.self, forKey: .customStylePrompt) ?? defaults.customStylePrompt
-        self.language = try c.decodeIfPresent(String.self, forKey: .language) ?? defaults.language
+        let oldLanguage = try decoder.container(keyedBy: OldKeys.self).decodeIfPresent(String.self, forKey: .language) ?? ""
+        self.languages = SpeechLanguage.valid(try c.decodeIfPresent([String].self, forKey: .languages)
+                                              ?? oldLanguage.components(separatedBy: ","))
+        self.customModels = try c.decodeIfPresent([CustomModel].self, forKey: .customModels) ?? []
         self.wakePhrase = try c.decodeIfPresent(String.self, forKey: .wakePhrase) ?? defaults.wakePhrase
         self.preserveClipboard = try c.decodeIfPresent(Bool.self, forKey: .preserveClipboard) ?? defaults.preserveClipboard
         self.preferredMicUID = try c.decodeIfPresent(String.self, forKey: .preferredMicUID) ?? defaults.preferredMicUID
@@ -408,6 +440,12 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.autoDuckAudio = try c.decodeIfPresent(Bool.self, forKey: .autoDuckAudio) ?? defaults.autoDuckAudio
         self.appAwareStylesEnabled = try c.decodeIfPresent(Bool.self, forKey: .appAwareStylesEnabled) ?? defaults.appAwareStylesEnabled
         self.includeScreenContext = try c.decodeIfPresent(Bool.self, forKey: .includeScreenContext) ?? defaults.includeScreenContext
+        self.saveHistory = try c.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? defaults.saveHistory
+        self.localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? defaults.localOnly
+        self.paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? defaults.paused
+        self.pausedUntil = try c.decodeIfPresent(Date.self, forKey: .pausedUntil)
+        self.appPauses = try c.decodeIfPresent([String: Date].self, forKey: .appPauses) ?? [:]
+        self.editEnabled = try c.decodeIfPresent(Bool.self, forKey: .editEnabled) ?? defaults.editEnabled
         self.appStyleRules = try c.decodeIfPresent([AppStyleRule].self, forKey: .appStyleRules) ?? defaults.appStyleRules
         self.excludedBundleIDs = try c.decodeIfPresent([String].self, forKey: .excludedBundleIDs) ?? defaults.excludedBundleIDs
         self.autocomplete = try c.decodeIfPresent(AutocompleteSettings.self, forKey: .autocomplete) ?? defaults.autocomplete
@@ -463,13 +501,17 @@ public struct PipelineResult: Sendable, Equatable {
 
 public enum OrraError: Error, LocalizedError, Sendable, Equatable {
     case missingAPIKey(String)
+    case blockedByLocalOnly(String)
     case invalidEndpoint(String)
     case networkError(String)
     case apiError(statusCode: Int, message: String)
     case audioCaptureFailed(String)
     case emptyAudio
     case commandModeRequiresLLM
+    case selectionTooLong
+    case incompleteResponse
     case localModelMissing(String)
+    case unsupportedModelFile(String)
     case localRuntimeMissing(String)
     case speechPermissionDenied
     case onDeviceSpeechUnavailable(String)
@@ -479,6 +521,8 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .missingAPIKey(let provider):
             return "Missing API key for \(provider). Add it in Providers & Mic."
+        case .blockedByLocalOnly(let provider):
+            return "Local Only is on, so \(provider) is blocked. Choose an on-device model in Providers & Mic."
         case .invalidEndpoint(let reason):
             return "Invalid API endpoint: \(reason)"
         case .networkError(let message):
@@ -490,7 +534,13 @@ public enum OrraError: Error, LocalizedError, Sendable, Equatable {
         case .emptyAudio:
             return "No audio captured."
         case .commandModeRequiresLLM:
-            return "Command Mode requires an AI cleanup provider in Providers & Mic."
+            return "To edit text, install Qwen 3.5 2B in Local Models or choose a cleanup provider in Providers & Mic."
+        case .selectionTooLong:
+            return "Too much text to edit at once. Select less and try again."
+        case .incompleteResponse:
+            return "The model stopped before finishing, so nothing was changed."
+        case .unsupportedModelFile(let file):
+            return "\(file) can’t be used. Choose a GGUF text model or a whisper.cpp speech model."
         case .localModelMissing(let model):
             return "Local model \(model) is not downloaded yet. Install it in Local Models."
         case .localRuntimeMissing(let hint):

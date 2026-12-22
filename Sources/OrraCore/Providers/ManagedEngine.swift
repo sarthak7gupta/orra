@@ -1,5 +1,18 @@
 import Foundation
 
+/// Local engines read audio and prompts from private `orra-<UUID>` files, deleted after each run.
+/// A crash skips that, so the next launch removes whatever was left.
+public enum InferenceTempFiles {
+    public static func removeAbandoned(in directory: URL = FileManager.default.temporaryDirectory) {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [] {
+            let file = directory.appendingPathComponent(name)
+            guard name.hasPrefix("orra-"), ["wav", "txt", "gbnf", "json"].contains(file.pathExtension),
+                  UUID(uuidString: String(file.deletingPathExtension().lastPathComponent.dropFirst(5))) != nil else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+}
+
 /// Only run the helper pinned by this app build.
 struct ManagedEngine: STTProvider, LLMProvider {
     let model: ManagedModel
@@ -13,7 +26,7 @@ struct ManagedEngine: STTProvider, LLMProvider {
         self.manager = manager
     }
 
-    func transcribe(audio: AudioCaptureResult, language: String?, hintPrompt: String?) async throws -> String {
+    func transcribe(audio: AudioCaptureResult, languages: [String], hintPrompt: String?) async throws -> String {
         guard model == .parakeet else { throw OrraError.localModelMissing("Parakeet") }
         let wav = try Self.temporaryFile(audio.wavData, extension: "wav")
         defer { try? FileManager.default.removeItem(at: wav) }
@@ -26,13 +39,13 @@ struct ManagedEngine: STTProvider, LLMProvider {
     }
 
     func complete(prompt: PromptPair) async throws -> String {
-        guard ManagedModel.text.contains(model) else { throw OrraError.localModelMissing("Text model") }
+        guard !model.isSpeech else { throw OrraError.localModelMissing("Text model") }
 
-        let modelPath = directory.appendingPathComponent(model.files[0]).path
+        let modelPath = manager.file(model.files[0], for: model).path
 
-        // Base completion models (like Qwen 3.5 2B Base) run raw next-token continuation without
+        // Base completion models (like Qwen 3.5 2B Base) and custom files run raw next-token continuation without
         // chat templates, and use GBNF prefix grammar for exact BPE-healed mid-word completion.
-        if model.isBaseCompletionModel,
+        if model.isBaseCompletionModel || model.isCustom,
            prompt.maxTokens != nil,
            let data = prompt.user.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -47,6 +60,10 @@ struct ManagedEngine: STTProvider, LLMProvider {
                 budget: prompt.maxTokens ?? 48
             )
             return try await completeBaseInline(request, modelPath: modelPath)
+        }
+
+        if model.isCustom {
+            return try await LlamaServerClient.custom.chat(prompt, manager: manager, model: model)
         }
 
         // Small local 1B instruct models produce far more coherent inline completions from plain-text
@@ -91,9 +108,10 @@ struct ManagedEngine: STTProvider, LLMProvider {
     }
 
     private func completeBaseInline(_ request: BaseCompletion, modelPath: String) async throws -> String {
-        if let result = try await LlamaServerClient.shared.complete(request, manager: manager, modelPath: modelPath) {
+        if let result = try await LlamaServerClient.serving(model).complete(request, manager: manager, model: model) {
             return result
         }
+        guard !model.isCustom else { throw OrraError.localRuntimeMissing("Install the engine for \(model.title) in Local Models.") }
 
         // Older installations may only have the signed command-line helper.
         let input = try Self.temporaryFile(Data(request.prompt.suffix(950).utf8), extension: "txt")

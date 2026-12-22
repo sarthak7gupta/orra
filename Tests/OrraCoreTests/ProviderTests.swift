@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Network
 @testable import OrraCore
 import Testing
 
@@ -27,7 +28,7 @@ private final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-private struct InMemorySecretStore: SecretStoring {
+struct InMemorySecretStore: SecretStoring {
     let secrets: [String: String]
     func save(secret: String, forKey key: String) throws {}
     func readSecret(forKey key: String) -> String? { secrets[key] }
@@ -53,6 +54,105 @@ struct ProviderTests {
         #expect(throws: OrraError.self) { _ = try EndpointValidator.validatedBaseURL("localhost:11434/v1") }
         #expect(throws: OrraError.self) { _ = try EndpointValidator.validatedBaseURL("https://user:pass@api.example.com/v1") }
         #expect(throws: OrraError.self) { _ = try EndpointValidator.validatedBaseURL("   ") }
+    }
+
+    @Test("The default provider session refuses redirects", .timeLimit(.minutes(1)))
+    func providerRedirects() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        // Any request answered here succeeds unless it is the first hop.
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .global())
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, _ in
+                let first = String(decoding: data ?? Data(), as: UTF8.self).hasPrefix("POST /v1/")
+                let body = #"{"choices":[{"message":{"content":"leaked"}}]}"#
+                let reply = first
+                    ? "HTTP/1.1 307 Temporary Redirect\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    : "HTTP/1.1 200 OK\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+                connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        await withCheckedContinuation { ready in
+            listener.stateUpdateHandler = { if case .ready = $0 { ready.resume() } }
+            listener.start(queue: .global())
+        }
+        let base = "http://127.0.0.1:\(try #require(listener.port).rawValue)/v1"
+        let prompt = PromptPair(system: "", user: "x")
+        // Control: an ordinary session does follow it.
+        let followed = try await OpenAICompatibleLLMProvider(baseURL: base, apiKey: "k", model: "m", session: .shared).complete(prompt: prompt)
+        #expect(followed == "leaked")
+        await #expect(throws: OrraError.apiError(statusCode: 307, message: safeHTTPStatusMessage(307))) {
+            _ = try await OpenAICompatibleLLMProvider(baseURL: base, apiKey: "k", model: "m").complete(prompt: prompt)
+        }
+    }
+
+    @Test("A reply cut off by the token limit is an error, not text")
+    func cutOffReplies() async throws {
+        let session = makeStubSession()
+        let prompt = PromptPair(system: "", user: "x")
+        func answer(_ body: String) {
+            StubURLProtocol.handler = { (HTTPURLResponse(url: $0.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8)) }
+        }
+        answer(#"{"choices":[{"finish_reason":"length","message":{"content":"half"}}]}"#)
+        await #expect(throws: OrraError.incompleteResponse) {
+            _ = try await OpenAICompatibleLLMProvider(baseURL: "https://api.example.com/v1", apiKey: "k", model: "m", session: session).complete(prompt: prompt)
+        }
+        answer(#"{"stop_reason":"max_tokens","content":[{"type":"text","text":"half"}]}"#)
+        await #expect(throws: OrraError.incompleteResponse) {
+            _ = try await AnthropicLLMProvider(apiKey: "k", model: "m", session: session).complete(prompt: prompt)
+        }
+        answer(#"{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"half"}]}}]}"#)
+        await #expect(throws: OrraError.incompleteResponse) {
+            _ = try await GeminiLLMProvider(apiKey: "k", model: "gemini-2.5-flash", session: session).complete(prompt: prompt)
+        }
+    }
+
+    @Test("Local Only blocks every provider that leaves this Mac, for every feature")
+    func localOnly() throws {
+        let everyKey = Dictionary(
+            STTProviderKind.allCases.map { (ProviderFactory.apiKeyAccount(forSTT: $0), "k") }.filter { !$0.0.isEmpty }
+            + LLMProviderKind.allCases.map { (ProviderFactory.apiKeyAccount(forLLM: $0), "k") }.filter { !$0.0.isEmpty },
+            uniquingKeysWith: { a, _ in a })
+        let secrets = InMemorySecretStore(secrets: everyKey)
+        func stt(_ kind: STTProviderKind, _ url: String = "", localOnly: Bool = true) throws -> STTProvider {
+            var s = OrraSettings(sttProvider: kind, sttCustomBaseURL: url)
+            s.localOnly = localOnly
+            return try ProviderFactory.makeSTT(settings: s, secrets: secrets)
+        }
+        func llm(_ kind: LLMProviderKind, _ model: String? = nil, _ url: String = "", localOnly: Bool = true) throws -> [LLMProvider?] {
+            var s = OrraSettings(llmProvider: kind, llmModel: model, llmCustomBaseURL: url)
+            s.localOnly = localOnly
+            let auto = AutocompleteSettings(enabled: true, provider: kind, model: model ?? kind.defaultModel, customBaseURL: url)
+            return [try ProviderFactory.makeLLM(settings: s, secrets: secrets),
+                    try AutocompleteEngine.makeProvider(settings: auto, localOnly: localOnly, secrets: secrets)]
+        }
+        for kind in [STTProviderKind.groq, .openAI, .gemini] {
+            #expect(throws: OrraError.blockedByLocalOnly(kind.displayName)) { _ = try stt(kind) }
+            _ = try stt(kind, localOnly: false)
+        }
+        #expect(throws: OrraError.self) { _ = try stt(.customOpenAI, "https://stt.example.com/v1") }
+        _ = try stt(.customOpenAI, "http://127.0.0.1:9000/v1")
+        _ = try stt(.appleSpeech)
+
+        for kind in [LLMProviderKind.groq, .openAI, .anthropic, .gemini, .xAI] {
+            #expect(try llm(kind).allSatisfy { $0 == nil })
+            #expect(try llm(kind, localOnly: false).allSatisfy { $0 != nil })
+        }
+        #expect(try llm(.customOpenAI, "m", "https://llm.example.com/v1").allSatisfy { $0 == nil })
+        #expect(try llm(.customOpenAI, "m", "https://localhost.example.com/v1").allSatisfy { $0 == nil })
+        #expect(try llm(.customOpenAI, "m", "http://localhost:1234/v1").allSatisfy { $0 != nil })
+        #expect(try llm(.ollama, "llama3.2").allSatisfy { $0 != nil })
+        // Ollama's own server forwards these to its cloud.
+        #expect(try llm(.ollama, "gpt-oss:120b-cloud").allSatisfy { $0 == nil })
+        #expect(try llm(.ollama, "glm-4.6:cloud").allSatisfy { $0 == nil })
+
+        let old = try JSONDecoder().decode(OrraSettings.self, from: Data("{}".utf8))
+        #expect(!old.localOnly && !old.paused)
+        var on = OrraSettings()
+        on.localOnly = true
+        on.paused = true
+        let saved = try JSONDecoder().decode(OrraSettings.self, from: JSONEncoder().encode(on))
+        #expect(saved.localOnly && saved.paused)
     }
 
     @Test("Custom API key accounts are scoped by endpoint origin")
@@ -136,7 +236,7 @@ struct ProviderTests {
         )
         let transcript = try await stt.transcribe(
             audio: AudioCaptureResult(samples: [0, 1]),
-            language: "en",
+            languages: ["en"],
             hintPrompt: "Orra"
         )
         #expect(transcript == "Hello Orra")
@@ -195,7 +295,7 @@ struct ProviderTests {
         }
 
         let provider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: "gemini-2.5-flash", session: session)
-        let text = try await provider.transcribe(audio: audio, language: "en", hintPrompt: "Orra")
+        let text = try await provider.transcribe(audio: audio, languages: ["en"], hintPrompt: "Orra")
         #expect(text == "Transcribed by Gemini")
 
         // Rejects empty JSON `{}` (no candidates)
@@ -204,7 +304,7 @@ struct ProviderTests {
             return (resp, Data("{}".utf8))
         }
         await #expect(throws: OrraError.decodingError("Gemini returned no transcription candidates.")) {
-            _ = try await provider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+            _ = try await provider.transcribe(audio: audio, languages: [], hintPrompt: nil)
         }
 
         // Redacts 401 error body
@@ -213,7 +313,7 @@ struct ProviderTests {
             return (resp, Data("LEAKED_GEMINI_KEY_XYZ".utf8))
         }
         do {
-            _ = try await provider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+            _ = try await provider.transcribe(audio: audio, languages: [], hintPrompt: nil)
             Issue.record("Expected 401 error")
         } catch let err as OrraError {
             #expect(err.localizedDescription.contains("LEAKED_GEMINI_KEY_XYZ") == false)
@@ -223,19 +323,18 @@ struct ProviderTests {
         for badModel in ["../evil/model", "..", ".", "bad model"] {
             let badProvider = GeminiAudioSTTProvider(apiKey: "gem-audio-key", model: badModel, session: session)
             await #expect(throws: OrraError.self) {
-                _ = try await badProvider.transcribe(audio: audio, language: nil, hintPrompt: nil)
+                _ = try await badProvider.transcribe(audio: audio, languages: [], hintPrompt: nil)
             }
         }
     }
 
-    @Test("LocalModelManager downloads atomically, verifies HTTP 200 & SHA-256, and LocalWhisper handles large pipes & cancellation")
+    @Test("LocalModelManager tracks and deletes Whisper files, and LocalWhisper handles large pipes & cancellation")
     func localModelManagerAndWhisper() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("orra-models-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let session = makeStubSession()
-        let manager = LocalModelManager(baseDirectory: dir, session: session)
+        let manager = LocalModelManager(baseDirectory: dir)
         #expect(manager.isDownloaded(.tinyEn) == false)
 
         // Missing model throws localModelMissing
@@ -243,45 +342,15 @@ struct ProviderTests {
             _ = try LocalWhisperSTTProvider(modelURL: manager.modelURL(for: .tinyEn), executablePath: "/bin/echo")
         }
 
-        // HTTP 206 Partial Content is rejected and leaves no .part files
-        StubURLProtocol.handler = { req in
-            let resp = HTTPURLResponse(url: req.url!, statusCode: 206, httpVersion: nil, headerFields: nil)!
-            return (resp, Data(repeating: 0xAA, count: 1024))
-        }
-        await #expect(throws: OrraError.self) {
-            _ = try await manager.download(.tinyEn, minimumBytes: 100)
-        }
-        let leftoverAfter206 = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-        #expect(leftoverAfter206.isEmpty)
-
-        // SHA-256 mismatch is rejected
-        let payload = Data(repeating: 0x42, count: 1_100_000)
-        StubURLProtocol.handler = { req in
-            let resp = HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-            return (resp, payload)
-        }
-        await #expect(throws: OrraError.self) {
-            _ = try await manager.download(.tinyEn, expectedSHA256: "0000000000000000000000000000000000000000000000000000000000000000")
-        }
-
-        // Valid download installs atomically and reports 1.0 progress
-        final class ProgressFlag: @unchecked Sendable {
-            private let lock = NSLock()
-            var sawFinal = false
-            func markFinal() { lock.lock(); sawFinal = true; lock.unlock() }
-        }
-        let flag = ProgressFlag()
-        let installedURL = try await manager.download(.tinyEn) { p in
-            if p >= 1.0 { flag.markFinal() }
-        }
-        #expect(flag.sawFinal == true)
+        let installedURL = manager.modelURL(for: .tinyEn)
+        try Data(repeating: 0x42, count: 1_100_000).write(to: installedURL)
         #expect(manager.isDownloaded(.tinyEn) == true)
 
         // Execute with /bin/echo (verifies locale normalization en-US -> en)
         let stubProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: "/bin/echo")
         let output = try await stubProvider.transcribe(
             audio: AudioCaptureResult(samples: [0, 1]),
-            language: "en-US",
+            languages: ["en-US"],
             hintPrompt: "Orra"
         )
         #expect(output.contains("-l en"))
@@ -289,7 +358,7 @@ struct ProviderTests {
         // Non-zero exit code throws cleanly
         let failingProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: "/usr/bin/false")
         await #expect(throws: OrraError.self) {
-            _ = try await failingProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+            _ = try await failingProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), languages: [], hintPrompt: nil)
         }
 
         // Large (>128 KB) stdout + stderr does NOT deadlock
@@ -298,7 +367,7 @@ struct ProviderTests {
             .write(to: spamScript, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: spamScript.path)
         let pipeProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: spamScript.path)
-        let pipeOut = try await pipeProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+        let pipeOut = try await pipeProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), languages: [], hintPrompt: nil)
         #expect(pipeOut == "Hello big pipe")
 
         // Task cancellation terminates a sleeping subprocess promptly
@@ -307,7 +376,7 @@ struct ProviderTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sleepScript.path)
         let hangProvider = try LocalWhisperSTTProvider(modelURL: installedURL, executablePath: sleepScript.path)
         let cancelTask = Task {
-            try await hangProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), language: nil, hintPrompt: nil)
+            try await hangProvider.transcribe(audio: AudioCaptureResult(samples: [0, 1]), languages: [], hintPrompt: nil)
         }
         try await Task.sleep(for: .milliseconds(100))
         cancelTask.cancel()
@@ -470,7 +539,7 @@ extension ProviderTests {
         try Data(repeating: 0, count: 1_100_000).write(to: manager.file(model.files[0], for: model))
         #expect(manager.installed(model) && !manager.hasEngine(model))
         await #expect(throws: OrraError.self) {
-            try await ModelProbe.text(.managed, model.id, "").run(secrets: InMemorySecretStore(secrets: [:]), manager: manager)
+            try await ModelProbe.text(.managed, model.id, "").run(localOnly: true, secrets: InMemorySecretStore(secrets: [:]), manager: manager)
         }
     }
 }

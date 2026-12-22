@@ -3,7 +3,7 @@ import AVFoundation
 import OrraCore
 import SwiftUI
 
-private enum DashboardTab: String, CaseIterable, Identifiable {
+enum DashboardTab: String, CaseIterable, Identifiable {
     case home = "Home"
     case history = "History"
     case styles = "Styles"
@@ -46,67 +46,160 @@ struct DashboardView: View {
     @Bindable var controller: AppController
     @AppStorage("dashboardTab") private var selectedTab: DashboardTab = .home
 
+    @State private var query = ""
+    @State private var highlighted: String?
+    @State private var scrollTarget: String?
+    @FocusState private var searching: Bool
+
+    private var results: [SettingsEntry] { SettingsEntry.matching(query) }
+
+    private func open(_ entry: SettingsEntry) {
+        selectedTab = entry.tab
+        scrollTarget = entry.section
+        query = ""
+        searching = false
+    }
+
+    private func moveHighlight(_ step: Int) {
+        guard !results.isEmpty else { return }
+        let current = results.firstIndex { $0.id == highlighted } ?? 0
+        highlighted = results[min(max(current + step, 0), results.count - 1)].id
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        if results.isEmpty {
+            ContentUnavailableView.search(text: query)
+        } else {
+            ScrollViewReader { proxy in
+                List(results) { entry in
+                    Button { open(entry) } label: {
+                        HStack(spacing: 10) {
+                            IconTile(systemName: entry.tab.icon, color: entry.tab.color, size: 24)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry.title).lineLimit(2)
+                                if entry.title != entry.tab.rawValue {
+                                    Text(entry.tab.rawValue).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.vertical, 2)
+                    .listRowBackground(RoundedRectangle(cornerRadius: 6)
+                        .fill(entry.id == highlighted ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear))
+                        .padding(.horizontal, 10))
+                    .accessibilityAddTraits(entry.id == highlighted ? .isSelected : [])
+                }
+                .onChange(of: highlighted) { _, id in if let id { proxy.scrollTo(id) } }
+            }
+        }
+    }
+
+    private var pages: some View {
+        List(DashboardTab.allCases, selection: $selectedTab) { tab in
+            HStack(spacing: 10) {
+                IconTile(systemName: tab.icon, color: tab.color, size: 24)
+                Text(tab.rawValue)
+                Spacer()
+                if tab == .home, !controller.setupIssues.isEmpty {
+                    Text("\(controller.setupIssues.count)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 20, minHeight: 20)
+                        .background(.orange, in: Circle())
+                        .accessibilityLabel("\(controller.setupIssues.count) setup steps left")
+                }
+            }
+            .padding(.vertical, 2)
+            .tag(tab)
+        }
+    }
+
     var body: some View {
         NavigationSplitView {
-            List(DashboardTab.allCases, selection: $selectedTab) { tab in
-                HStack(spacing: 10) {
-                    IconTile(systemName: tab.icon, color: tab.color, size: 24)
-                    Text(tab.rawValue)
-                    Spacer()
-                    if tab == .home, !controller.setupIssues.isEmpty {
-                        Text("\(controller.setupIssues.count)")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .frame(minWidth: 20, minHeight: 20)
-                            .background(.orange, in: Circle())
-                            .accessibilityLabel("\(controller.setupIssues.count) setup steps left")
+            // The field stays outside the part that changes, or it would lose focus after the first letter.
+            VStack(spacing: 0) {
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable()
+                            .frame(width: 40, height: 40)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Orra").font(.title3.weight(.semibold))
+                            Text("Voice & typing for your Mac").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    SettingsSearchField(query: $query, focus: $searching, move: moveHighlight) {
+                        if let entry = results.first(where: { $0.id == highlighted }) { open(entry) }
                     }
                 }
-                .padding(.vertical, 2)
-                .tag(tab)
-            }
-            .listStyle(.sidebar)
-            .safeAreaInset(edge: .top) {
-                HStack(spacing: 10) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable()
-                        .frame(width: 40, height: 40)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Orra").font(.title3.weight(.semibold))
-                        Text("Voice & typing for your Mac").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
+                Group {
+                    if query.trimmingCharacters(in: .whitespaces).isEmpty { pages } else { searchResults }
+                }
+                .frame(maxHeight: .infinity)
+                .listStyle(.sidebar)
             }
+            .onChange(of: query) { _, _ in highlighted = results.first?.id }
             .navigationSplitViewColumnWidth(min: 220, ideal: 240)
         } detail: {
-            Group {
-                switch selectedTab {
-                case .home:
-                    HomeTab(controller: controller)
-                case .history:
-                    HistoryTab(controller: controller)
-                case .styles:
-                    StylesTab(controller: controller)
-                case .autocomplete:
-                    AutocompleteTab(controller: controller)
-                case .autocorrect:
-                    AutocorrectTab(controller: controller)
-                case .dictionary:
-                    DictionarySnippetsTab(controller: controller)
-                case .models:
-                    LocalModelsTab(controller: controller)
-                case .providers:
-                    ProvidersMicTab(controller: controller)
+            ScrollViewReader { proxy in
+                Group {
+                    switch selectedTab {
+                    case .home:
+                        HomeTab(controller: controller)
+                    case .history:
+                        HistoryTab(controller: controller)
+                    case .styles:
+                        StylesTab(controller: controller)
+                    case .autocomplete:
+                        AutocompleteTab(controller: controller)
+                    case .autocorrect:
+                        AutocorrectTab(controller: controller)
+                    case .dictionary:
+                        DictionarySnippetsTab(controller: controller)
+                    case .models:
+                        LocalModelsTab(controller: controller)
+                    case .providers:
+                        ProvidersMicTab(controller: controller)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .groupBoxStyle(CardGroupBoxStyle())
+                .navigationTitle(selectedTab.rawValue)
+                .task(id: scrollTarget) {
+                    guard let scrollTarget else { return }
+                    // The page has to be laid out before it can scroll.
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(scrollTarget, anchor: .top)
+                    self.scrollTarget = nil
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .groupBoxStyle(CardGroupBoxStyle())
         }
-        .tint(.orra)
+        .toggleStyle(OrraToggleStyle())
+    }
+}
+
+/// A titled card that settings search can scroll to.
+private struct SearchableBox<Content: View>: View {
+    let title: String
+    let anchor: String
+    @ViewBuilder let content: Content
+
+    init(_ title: String, anchor: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.anchor = anchor ?? title
+        self.content = content()
+    }
+
+    var body: some View {
+        GroupBox(title) { content }.id(anchor)
     }
 }
 
@@ -124,6 +217,11 @@ private struct HomeTab: View {
             || (controller.settings.sttProvider == .appleSpeech && controller.speechRecognitionStatus != .authorized)
             || !controller.accessibilityGranted
             || !controller.inputMonitoringGranted
+    }
+
+    private var completionModelName: String {
+        let id = controller.settings.autocomplete.model
+        return controller.settings.customModels.first { $0.id == id }?.name ?? id
     }
 
     var body: some View {
@@ -146,10 +244,11 @@ private struct HomeTab: View {
                         controller.toggleManualRecording()
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!controller.settings.dictationEnabled && !controller.isRecording)
+                    .tint(.orra)
+                    .disabled((!controller.settings.dictationEnabled || controller.settings.paused) && !controller.isRecording)
                 }
 
-                GroupBox(permissionsMissing ? "Finish setup" : "Permissions") {
+                SearchableBox(permissionsMissing ? "Finish setup" : "Permissions", anchor: "Permissions") {
                     VStack(alignment: .leading, spacing: 0) {
                         PermissionRow(
                             icon: "mic.fill", color: .red,
@@ -192,7 +291,7 @@ private struct HomeTab: View {
                         ) {
                             controller.promptInputMonitoringAccess()
                         }
-                        if !controller.hotkeyActive || !controller.accessibilityGranted || !controller.inputMonitoringGranted {
+                        if (!controller.hotkeyActive && !controller.settings.paused) || !controller.accessibilityGranted || !controller.inputMonitoringGranted {
                             RowDivider()
                             HStack(spacing: 8) {
                                 Text("Already on? Remove the old Orra entry in System Settings, add this copy, then relaunch.")
@@ -210,7 +309,33 @@ private struct HomeTab: View {
                     }
                 }
 
-                GroupBox("Features") {
+                SearchableBox("Control") {
+                    VStack(alignment: .leading, spacing: 0) {
+                        FeatureToggle(
+                            icon: "pause.fill", color: .orange, title: "Pause Orra",
+                            subtitle: controller.settings.paused
+                                ? "\(controller.statusText). Orra isn’t listening, reading or correcting anything."
+                                : "Stops every feature until you turn this off.",
+                            isOn: Binding(
+                                get: { controller.settings.paused },
+                                set: { controller.setPaused($0) }
+                            )
+                        )
+                        RowDivider()
+                        FeatureToggle(
+                            icon: "lock.fill", color: .blue, title: "Local Only",
+                            subtitle: controller.settings.localOnly
+                                ? "Your voice and text are processed on this Mac. Cloud providers are blocked."
+                                : "Off. Features may use the cloud providers you chose.",
+                            isOn: Binding(
+                                get: { controller.settings.localOnly },
+                                set: { controller.setLocalOnly($0) }
+                            )
+                        )
+                    }
+                }
+
+                SearchableBox("Features") {
                     VStack(alignment: .leading, spacing: 0) {
                         FeatureToggle(
                             icon: "waveform", color: .orra, title: "Voice Dictation",
@@ -244,7 +369,7 @@ private struct HomeTab: View {
                         FeatureToggle(
                             icon: "text.cursor", color: .purple, title: "Text Completion",
                             subtitle: controller.settings.autocomplete.enabled
-                                ? "Press \(controller.settings.autocomplete.acceptKey.displayName) to accept a word · \(controller.settings.autocomplete.model)"
+                                ? "Press \(controller.settings.autocomplete.acceptKey.displayName) to accept a word · \(completionModelName)"
                                 : "Off. No suggestions while you type.",
                             isOn: Binding(
                                 get: { controller.settings.autocomplete.enabled },
@@ -255,9 +380,9 @@ private struct HomeTab: View {
                         FeatureToggle(
                             icon: "text.viewfinder", color: .teal, title: "Visual Context",
                             subtitle: !visualAvailable
-                                ? "Needs Text Completion with on-device Qwen."
+                                ? "Needs Text Completion with Qwen 3.5 2B or your own model file."
                                 : controller.settings.autocomplete.visualContextEnabled
-                                    ? "Reads text above the editor on this Mac. Needs Screen Recording."
+                                    ? "Reads only the window you’re typing in, on this Mac. Needs Screen Recording."
                                     : "Off. Suggestions use your draft and Accessibility text.",
                             isOn: Binding(
                                 get: { controller.settings.autocomplete.visualContextEnabled },
@@ -266,6 +391,19 @@ private struct HomeTab: View {
                         )
                         .padding(.leading, 42)
                         .disabled(!visualAvailable)
+                        RowDivider()
+                        FeatureToggle(
+                            icon: "wand.and.stars", color: .indigo, title: "Edit Selected Text",
+                            subtitle: !controller.settings.editEnabled
+                                ? "Off. Selected text is left alone."
+                                : controller.canEdit
+                                    ? "Select text and press ⌃⌥E, or hold \(key) and say “make this shorter”."
+                                    : "Needs Qwen 3.5 2B from Local Models, or a cleanup provider.",
+                            isOn: Binding(
+                                get: { controller.settings.editEnabled },
+                                set: { controller.settings.editEnabled = $0; controller.persistSettings() }
+                            )
+                        )
                         RowDivider()
                         FeatureToggle(
                             icon: "textformat.abc.dottedunderline", color: .green, title: "Auto-Correct",
@@ -323,15 +461,15 @@ private struct HomeTab: View {
                     }
                 }
 
-                GroupBox("Status") {
+                SearchableBox("Status") {
                     let issues = controller.setupIssues
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Circle().fill(issues.isEmpty ? .green : .orange).frame(width: 8, height: 8)
+                            Circle().fill(issues.isEmpty && !controller.settings.paused ? .green : .orange).frame(width: 8, height: 8)
                             Text(controller.statusText).font(.body.weight(.medium))
                             Spacer()
                             Button("Test Models") { controller.checkModels(manual: true) }
-                                .disabled(controller.checkingModels || controller.isProcessing || controller.isRecording)
+                                .disabled(controller.settings.paused || controller.checkingModels || controller.isProcessing || controller.isRecording)
                                 .controlSize(.small)
                         }
                         if controller.usesExternalModels {
@@ -422,6 +560,7 @@ private struct FeatureToggle: View {
             Spacer()
             Toggle(title, isOn: $isOn)
                 .toggleStyle(.switch)
+                .tint(.orra)
                 .labelsHidden()
         }
         .padding(.vertical, 8)
@@ -538,6 +677,18 @@ private struct HistoryTab: View {
                 }
                 .disabled(controller.history.isEmpty)
             }
+            .padding([.horizontal, .top], 16)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Save history on this Mac", isOn: $controller.settings.saveHistory)
+                    .onChange(of: controller.settings.saveHistory) { _, _ in controller.persistSettings() }
+                if !controller.settings.saveHistory {
+                    Text("New dictations stay here until Orra quits, so you can still copy them. Dictations you already saved are kept until you clear them.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
 
             Divider()
@@ -611,13 +762,53 @@ private struct HistoryTab: View {
 
 private struct StylesTab: View {
     @Bindable var controller: AppController
-    @State private var newRuleApp = ""
-    @State private var newRuleStyle: DictationStyle = .chat
-    @State private var newExcludedBundle = ""
+    @State private var installedPresets: [String] = []
+    @State private var showPresets = false
+
+    /// A changed preset becomes a rule above. Removing that rule brings the preset back.
+    private var presets: [String] {
+        installedPresets.filter { app in
+            !controller.settings.appStyleRules.contains { $0.appIdentifier.caseInsensitiveCompare(app) == .orderedSame }
+        }
+    }
+
+    private func setStyle(_ style: DictationStyle, for app: String, replace: Bool = true) {
+        if let index = controller.settings.appStyleRules.firstIndex(where: { $0.appIdentifier.caseInsensitiveCompare(app) == .orderedSame }) {
+            guard replace else { return }
+            controller.settings.appStyleRules[index].style = style
+        } else {
+            controller.settings.appStyleRules.append(AppStyleRule(appIdentifier: app, style: style))
+        }
+        controller.persistSettings()
+    }
+
+    private func stylePicker(_ app: String, style: DictationStyle) -> some View {
+        Picker("Style", selection: Binding(get: { style }, set: { setStyle($0, for: app) })) {
+            ForEach(DictationStyle.allCases) { Text($0.displayName).tag($0) }
+        }
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    private var languageNote: String? {
+        let several = controller.settings.languages.count > 1
+        switch controller.settings.sttProvider {
+        case .parakeet: return "Parakeet always detects the language itself, so this has no effect with it."
+        case .localWhisper where controller.settings.sttModel.contains(".en"): return "The selected Whisper model only understands English."
+        case .localWhisper: return several ? "Whisper detects the language. If it hears one you didn’t choose, it tries again with yours." : nil
+        case .appleSpeech:
+            let locale = AppleSpeechSTTProvider.resolvedLocale(for: controller.settings.languages)
+            return several || controller.settings.languages.isEmpty
+                ? "Apple Speech listens for one language at a time. It will use \(SpeechLanguage.name(locale.identifier))." : nil
+        case .gemini: return nil
+        case .groq, .openAI, .customOpenAI:
+            return several ? "This service accepts one language. With several chosen, it detects the language itself." : nil
+        }
+    }
 
     var body: some View {
         Form {
-            Section("Default Style") {
+            SearchableSection("Default Style") {
                 Picker("Style", selection: $controller.settings.style) {
                     ForEach(DictationStyle.allCases) { style in
                         Text(style.displayName).tag(style)
@@ -636,91 +827,78 @@ private struct StylesTab: View {
                 }
             }
 
-            Section("App-Aware Styles & Screen Context") {
-                Toggle("Auto-switch style by frontmost app", isOn: $controller.settings.appAwareStylesEnabled)
+            SearchableSection("App Styles") {
+                Toggle("Switch style by app", isOn: $controller.settings.appAwareStylesEnabled)
                     .onChange(of: controller.settings.appAwareStylesEnabled) { _, _ in controller.persistSettings() }
-                Text("Automatically applies Chat in Slack/Messages, Email in Mail, AI Prompt in Cursor/Terminal, and Notes in Obsidian/Notes.")
+                Text(controller.settings.style == .raw
+                     ? "The default style is Raw, so every app stays Raw."
+                     : controller.settings.llmProvider == .none
+                        ? "Apps not listed use the default style. Dictation cleanup is off, so styles only shape Tab suggestions until you choose a cleanup provider in Providers & Mic."
+                        : "Apps not listed use the default style.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
+                if controller.settings.appAwareStylesEnabled {
+                    ForEach(controller.settings.appStyleRules) { rule in
+                        HStack {
+                            AppLabel(identifier: rule.appIdentifier)
+                            Spacer()
+                            stylePicker(rule.appIdentifier, style: rule.style)
+                            RemoveButton {
+                                controller.settings.appStyleRules.removeAll { $0.id == rule.id }
+                                controller.persistSettings()
+                            }
+                        }
+                    }
+                    AddAppRow(acceptsNames: true) { app in
+                        setStyle(AppContextResolver.builtInBundleStyles[app] ?? .clean, for: app, replace: false)
+                    }
+                    // A DisclosureGroup never opens in this form, by click or by VoiceOver.
+                    Button { showPresets.toggle() } label: {
+                        HStack {
+                            Image(systemName: showPresets ? "chevron.down" : "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .frame(width: 12)
+                            Text("Presets for apps on this Mac (\(presets.count))")
+                            Spacer()
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showPresets ? "Expanded" : "Collapsed")
+                    if showPresets {
+                        ForEach(presets, id: \.self) { app in
+                            HStack {
+                                AppLabel(identifier: app)
+                                Spacer()
+                                stylePicker(app, style: AppContextResolver.builtInBundleStyles[app] ?? .clean)
+                            }
+                        }
+                    }
+                }
+            }
+
+            SearchableSection("Screen Context") {
                 Toggle("Use screen context", isOn: $controller.settings.includeScreenContext)
                     .onChange(of: controller.settings.includeScreenContext) { _, _ in controller.persistSettings() }
-                Text("On-device Qwen Tab suggestions can use visible text above the typing field. This conversation context stays on your Mac. Dictation can send the window title and nearby draft text to your cleanup provider (\(controller.settings.llmProvider.displayName)). Never reads password fields or excluded apps (1Password, Keychain, Bitwarden).")
+                Text("On-device Tab suggestions can use visible text above the typing field. This conversation context stays on your Mac. "
+                     + (controller.settings.llmProvider == .none ? "" : "Dictation can send the window title and nearby draft text to \(controller.settings.llmProvider.displayName). ")
+                     + "Never reads password fields or password managers.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-
-                HStack {
-                    TextField("App name or bundle ID (e.g. Linear)", text: $newRuleApp)
-                    Picker("", selection: $newRuleStyle) {
-                        ForEach(DictationStyle.allCases) { style in
-                            Text(style.displayName).tag(style)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 120)
-                    Button("Add Rule") {
-                        let app = newRuleApp.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !app.isEmpty else { return }
-                        if let idx = controller.settings.appStyleRules.firstIndex(where: {
-                            $0.appIdentifier.caseInsensitiveCompare(app) == .orderedSame
-                        }) {
-                            controller.settings.appStyleRules[idx].style = newRuleStyle
-                        } else {
-                            controller.settings.appStyleRules.append(AppStyleRule(appIdentifier: app, style: newRuleStyle))
-                        }
-                        controller.persistSettings()
-                        newRuleApp = ""
-                    }
-                }
-
-                ForEach(controller.settings.appStyleRules) { rule in
-                    HStack {
-                        Text(rule.appIdentifier).bold()
-                        Image(systemName: "arrow.right").font(.caption)
-                        Text(rule.style.displayName).foregroundStyle(.secondary)
-                        Spacer()
-                        Button(role: .destructive) {
-                            controller.settings.appStyleRules.removeAll { $0.id == rule.id }
-                            controller.persistSettings()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
             }
 
-            Section("Privacy Exclusions (Never Read Screen Context)") {
-                HStack {
-                    TextField("Bundle ID (e.g. com.company.vault)", text: $newExcludedBundle)
-                    Button("Exclude") {
-                        let bundle = newExcludedBundle.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !bundle.isEmpty else { return }
-                        if !controller.settings.excludedBundleIDs.contains(where: {
-                            $0.caseInsensitiveCompare(bundle) == .orderedSame
-                        }) {
-                            controller.settings.excludedBundleIDs.append(bundle)
-                            controller.persistSettings()
-                        }
-                        newExcludedBundle = ""
-                    }
-                }
-                ForEach(controller.settings.excludedBundleIDs, id: \.self) { bundle in
-                    HStack {
-                        Text(bundle).font(.callout.monospaced())
-                        Spacer()
-                        Button(role: .destructive) {
-                            controller.settings.excludedBundleIDs.removeAll { $0 == bundle }
-                            controller.persistSettings()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
+            SearchableSection("Private Apps") {
+                Text("Orra never reads the screen or selected text in these apps, and Tab suggestions and Auto-Correct stay off. Common password managers are always private.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                AppList(identifiers: Binding(
+                    get: { controller.settings.excludedBundleIDs },
+                    set: { controller.settings.excludedBundleIDs = $0; controller.persistSettings() }
+                ))
             }
 
-            Section("Insertion Mode") {
+            SearchableSection("Insertion Mode") {
                 Picker("Dictation delivery", selection: $controller.settings.insertionMode) {
                     ForEach(DictationInsertionMode.allCases) { mode in
                         Text(mode.displayName).tag(mode)
@@ -733,21 +911,31 @@ private struct StylesTab: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Command Mode") {
-                TextField("Wake phrase (e.g. Hey Orra)", text: $controller.settings.wakePhrase)
+            SearchableSection("Command Mode") {
+                TextField("Wake phrase", text: $controller.settings.wakePhrase, prompt: Text("Hey Orra"))
                     .onChange(of: controller.settings.wakePhrase) { _, _ in controller.persistSettings() }
-                Text("Select text in any app, hold your talk key, and say \"\(controller.settings.wakePhrase), make this shorter\".")
+                Text("Select text, hold your talk key and say an edit, like \"make this shorter\" or \"translate this to Spanish\". For other requests, start with the wake phrase. Edits use your cleanup provider, or on-device Qwen when cleanup is off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Language") {
-                TextField("ISO code (leave empty for Auto-detect, e.g. en, es, fr)", text: $controller.settings.language)
-                    .onChange(of: controller.settings.language) { _, _ in controller.persistSettings() }
+            SearchableSection("Language") {
+                LanguagePicker(selection: $controller.settings.languages)
+                    .onChange(of: controller.settings.languages) { _, _ in controller.persistSettings() }
+                if let languageNote {
+                    Text(languageNote).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .padding(8)
+        .onAppear {
+            installedPresets = AppContextResolver.builtInBundleStyles
+                .compactMap { id, style in InstalledApps.url(for: id).map { (id, style.displayName, $0.lastPathComponent) } }
+                .sorted { ($0.1, $0.2.lowercased()) < ($1.1, $1.2.lowercased()) }
+                .map(\.0)
+        }
     }
 }
 
@@ -757,17 +945,16 @@ private struct AutocompleteTab: View {
     @Bindable var controller: AppController
     @State private var apiKeyInput = ""
     @State private var savedBadge = false
-    @State private var newDisabledBundle = ""
     @State private var screenAccess = false
 
     var body: some View {
         Form {
-            Section("Context-Aware Tab Autocomplete") {
+            SearchableSection("Context-Aware Tab Autocomplete") {
                 Toggle("Enable inline Tab autocomplete", isOn: $controller.settings.autocomplete.enabled)
                     .onChange(of: controller.settings.autocomplete.enabled) { _, _ in controller.persistSettings() }
 
                 Text(controller.settings.autocomplete.usesLocalBaseModel
-                     ? "Qwen uses up to 14,000 characters before the cursor and 200 after it, within its on-device context window. Your draft stays on this Mac."
+                     ? "The model uses up to 14,000 characters before the cursor and 200 after it, within its on-device context window. Your draft stays on this Mac."
                      : "Sends up to 500 characters before and 200 after the cursor to \(controller.settings.autocomplete.provider.displayName) when you pause typing.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -813,13 +1000,13 @@ private struct AutocompleteTab: View {
             }
 
             if controller.settings.autocomplete.usesLocalBaseModel {
-                Section("Visual Context") {
-                    Toggle("Read conversation text from the focused window", isOn: $controller.settings.autocomplete.visualContextEnabled)
+                SearchableSection("Visual Context") {
+                    Toggle("Read text from the window you’re typing in", isOn: $controller.settings.autocomplete.visualContextEnabled)
                         .onChange(of: controller.settings.autocomplete.visualContextEnabled) { _, enabled in
                             controller.persistSettings()
                             screenAccess = enabled && CGPreflightScreenCaptureAccess()
                         }
-                    Text("While you type, Orra captures the focused window and uses Apple Vision to read text above the editor. Only on-device Qwen receives the excerpt. Images are never saved. Exclude apps with sensitive content below.")
+                    Text("While you type, Orra captures only the window with your text field and reads the text above that field. It never captures other windows or the rest of the screen. Only the on-device model receives the text. Images are never saved. Exclude apps with sensitive content below.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if controller.settings.autocomplete.visualContextEnabled {
@@ -843,7 +1030,7 @@ private struct AutocompleteTab: View {
                 }
             }
 
-            Section("Dedicated Fast Model") {
+            SearchableSection("Dedicated Fast Model") {
                 Picker("Provider", selection: $controller.settings.autocomplete.provider) {
                     ForEach(LLMProviderKind.allCases.filter { $0 != .none }) { kind in
                         Text(kind.displayName).tag(kind)
@@ -890,37 +1077,15 @@ private struct AutocompleteTab: View {
                 }
             }
 
-            Section("Disabled Apps (In Addition to IDEs & Terminals)") {
-                HStack {
-                    TextField("Bundle ID (e.g. com.apple.Numbers)", text: $newDisabledBundle)
-                    Button("Disable") {
-                        let bundle = newDisabledBundle.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !bundle.isEmpty else { return }
-                        if !controller.settings.autocomplete.disabledBundleIDs.contains(where: {
-                            $0.caseInsensitiveCompare(bundle) == .orderedSame
-                        }) {
-                            controller.settings.autocomplete.disabledBundleIDs.append(bundle)
-                            controller.persistSettings()
-                        }
-                        newDisabledBundle = ""
-                    }
-                }
-                ForEach(controller.settings.autocomplete.disabledBundleIDs, id: \.self) { bundle in
-                    HStack {
-                        Text(bundle).font(.callout.monospaced())
-                        Spacer()
-                        Button(role: .destructive) {
-                            controller.settings.autocomplete.disabledBundleIDs.removeAll { $0 == bundle }
-                            controller.persistSettings()
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
+            SearchableSection("Disabled Apps (In Addition to IDEs & Terminals)") {
+                AppList(identifiers: Binding(
+                    get: { controller.settings.autocomplete.disabledBundleIDs },
+                    set: { controller.settings.autocomplete.disabledBundleIDs = $0; controller.persistSettings() }
+                ))
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .onAppear { loadKey() }
     }
 
@@ -945,7 +1110,7 @@ private struct DictionarySnippetsTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                GroupBox("Dictionary (Custom Spellings)") {
+                SearchableBox("Dictionary (Custom Spellings)") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             TextField("Spoken (e.g. aura)", text: $newSpoken)
@@ -981,7 +1146,7 @@ private struct DictionarySnippetsTab: View {
                     .padding(6)
                 }
 
-                GroupBox("Snippets (Voice Expansions)") {
+                SearchableBox("Snippets (Voice Expansions)") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             TextField("Trigger (e.g. my email)", text: $newTrigger)
@@ -1033,7 +1198,7 @@ private struct ProvidersMicTab: View {
 
     var body: some View {
         Form {
-            Section("Hotkey, Launch & Clipboard") {
+            SearchableSection("Hotkey, Launch & Clipboard") {
                 Picker("Talk Key", selection: $controller.settings.triggerKey) {
                     ForEach(TalkTriggerKey.allCases) { key in
                         Text(key.displayName).tag(key)
@@ -1050,7 +1215,7 @@ private struct ProvidersMicTab: View {
                     .onChange(of: controller.settings.preserveClipboard) { _, _ in controller.persistSettings() }
             }
 
-            Section("Microphone & Audio Hygiene") {
+            SearchableSection("Microphone & Audio Hygiene") {
                 Picker("Input Device", selection: $controller.settings.preferredMicUID) {
                     Text("System Default").tag("")
                     ForEach(controller.inputDevices) { device in
@@ -1070,7 +1235,7 @@ private struct ProvidersMicTab: View {
                 }
             }
 
-            Section("Stage 1 — Speech-to-Text (STT)") {
+            SearchableSection("Stage 1 — Speech-to-Text (STT)") {
                 Picker("Provider", selection: $controller.settings.sttProvider) {
                     ForEach(STTProviderKind.allCases) { kind in
                         Text(kind.displayName).tag(kind)
@@ -1093,7 +1258,7 @@ private struct ProvidersMicTab: View {
                                 controller.requestSpeechRecognitionAccess()
                             }
                             .controlSize(.small)
-                        } else if !AppleSpeechSTTProvider.supportsOnDevice(language: controller.settings.language) {
+                        } else if !AppleSpeechSTTProvider.supportsOnDevice(languages: controller.settings.languages) {
                             Label("Offline asset unavailable", systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
@@ -1108,9 +1273,11 @@ private struct ProvidersMicTab: View {
                         ForEach(LocalWhisperModel.allCases) { model in
                             Text(model.displayName).tag(model.rawValue)
                         }
+                        CustomModelOptions(models: controller.settings.customModels.filter(\.speech))
                     }
                     .onChange(of: controller.settings.sttModel) { _, _ in controller.persistSettings() }
 
+                    AddModelButton(controller: controller, speech: true) { controller.settings.sttModel = $0.id }
                     Text("Install, update or remove Whisper models in Local Models.")
                         .font(.caption)
                 } else if controller.settings.sttProvider == .parakeet {
@@ -1147,7 +1314,7 @@ private struct ProvidersMicTab: View {
                 }
             }
 
-            Section("Stage 2 — AI Cleanup & Command Mode (LLM)") {
+            SearchableSection("Stage 2 — AI Cleanup & Command Mode (LLM)") {
                 Picker("Provider", selection: $controller.settings.llmProvider) {
                     ForEach(LLMProviderKind.allCases) { kind in
                         Text(kind.displayName).tag(kind)
@@ -1199,6 +1366,7 @@ private struct ProvidersMicTab: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .onAppear {
             controller.refreshDevices()
             loadKeys()
@@ -1267,7 +1435,7 @@ private struct AutocorrectTab: View {
 
     var body: some View {
         Form {
-            Section("Local Learning Auto-Correct") {
+            SearchableSection("Local Learning Auto-Correct") {
                 Toggle("Enable system-wide auto-correct", isOn: $controller.settings.autocorrect.enabled)
                     .onChange(of: controller.settings.autocorrect.enabled) { _, _ in controller.persistSettings() }
 
@@ -1288,7 +1456,7 @@ private struct AutocorrectTab: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Learned Profile (On This Mac)") {
+            SearchableSection("Learned Profile (On This Mac)") {
                 HStack(spacing: 12) {
                     StatCard(icon: "book.closed.fill", color: .brown, title: "Vocabulary", value: "\(controller.autocorrectProfile.vocabulary.count)")
                     StatCard(icon: "keyboard.fill", color: .orange, title: "Typo Patterns", value: "\(controller.autocorrectProfile.typoPatterns.count)")
@@ -1317,7 +1485,7 @@ private struct AutocorrectTab: View {
                 }
             }
 
-            Section("Learned Typo Patterns") {
+            SearchableSection("Learned Typo Patterns") {
                 if topPatterns.isEmpty {
                     Text("None yet. When you backspace a mistyped word and retype the fix twice, Orra learns your habit automatically.")
                         .font(.caption)
@@ -1349,7 +1517,7 @@ private struct AutocorrectTab: View {
                 }
             }
 
-            Section("Protected Personal Vocabulary") {
+            SearchableSection("Protected Personal Vocabulary") {
                 if topVocabulary.isEmpty {
                     Text("Words you type regularly (like names, project terms, and preferred casing) appear here and are protected from unwanted corrections.")
                         .font(.caption)
@@ -1375,6 +1543,7 @@ private struct AutocorrectTab: View {
             }
         }
         .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
         .padding()
     }
 }

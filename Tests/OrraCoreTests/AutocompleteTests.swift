@@ -128,20 +128,20 @@ struct AutocompleteTests {
     @Test("AutocompleteEngine.makeProvider validates enablement, keys, and URLs")
     func makeProviderValidation() throws {
         let disabled = AutocompleteSettings(enabled: false)
-        #expect(try AutocompleteEngine.makeProvider(settings: disabled, secrets: StubSecretStore(values: [:])) == nil)
+        #expect(try AutocompleteEngine.makeProvider(settings: disabled, localOnly: false, secrets: StubSecretStore(values: [:])) == nil)
 
         let missingKey = AutocompleteSettings(enabled: true, provider: .groq)
         #expect(throws: OrraError.missingAPIKey("Groq")) {
-            _ = try AutocompleteEngine.makeProvider(settings: missingKey, secrets: StubSecretStore(values: [:]))
+            _ = try AutocompleteEngine.makeProvider(settings: missingKey, localOnly: false, secrets: StubSecretStore(values: [:]))
         }
 
         let badRemoteHTTP = AutocompleteSettings(enabled: true, provider: .customOpenAI, customBaseURL: "http://example.com/v1")
         #expect(throws: OrraError.self) {
-            _ = try AutocompleteEngine.makeProvider(settings: badRemoteHTTP, secrets: StubSecretStore(values: [:]))
+            _ = try AutocompleteEngine.makeProvider(settings: badRemoteHTTP, localOnly: false, secrets: StubSecretStore(values: [:]))
         }
 
         let localOllama = AutocompleteSettings(enabled: true, provider: .ollama)
-        #expect(try AutocompleteEngine.makeProvider(settings: localOllama, secrets: StubSecretStore(values: [:])) != nil)
+        #expect(try AutocompleteEngine.makeProvider(settings: localOllama, localOnly: false, secrets: StubSecretStore(values: [:])) != nil)
     }
 
     @Test("AutocompleteSettings decodes forward-compatibly and clamps debounce bounds")

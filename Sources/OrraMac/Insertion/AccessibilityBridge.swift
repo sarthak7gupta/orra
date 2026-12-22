@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
+import OrraCore
 
 public struct TargetAppContext: Sendable, Equatable {
     public let pid: pid_t?
@@ -117,6 +118,17 @@ public enum AccessibilityBridge {
         )
     }
 
+    /// The window that owns keyboard focus in `pid`, used to keep a slow result out of another document or chat.
+    static func focusedWindow(of pid: pid_t?) -> AXElementBox? {
+        guard let pid, isTrusted(prompt: false) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, axTimeoutSeconds)
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &ref) == .success,
+              let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else { return nil }
+        return AXElementBox(unsafeDowncast(ref, to: AXUIElement.self))
+    }
+
     /// Queries the focused AXUIElement strictly scoped to `expectedPID`, verifying `AXUIElementGetPid`,
     /// enforcing a 0.25s messaging timeout, and failing closed on secure fields (`AXSecureTextField`).
     private static func inspectFocusedElement(expectedPID: pid_t) -> FocusedElementState {
@@ -174,7 +186,8 @@ public enum AccessibilityBridge {
 
     /// Reads the currently selected text in `expectedPID` via Accessibility (never reads secure fields).
     /// Supports both standard Cocoa `kAXSelectedTextAttribute` and Chromium/Electron/WebKit `AXStringForTextMarkerRange`.
-    public static func readSelectedText(expectedPID: pid_t?, maxCharacters: Int = 12_000) -> String? {
+    /// The default reads one character past the edit limit, so a longer selection is refused, not cut.
+    public static func readSelectedText(expectedPID: pid_t?, maxCharacters: Int = DictationProcessor.maxSelection + 1) -> String? {
         guard let pid = expectedPID,
               case .safe(let element, _) = inspectFocusedElement(expectedPID: pid) else {
             return nil
@@ -526,6 +539,20 @@ public enum AccessibilityBridge {
             current = parent
         }
         return nil
+    }
+
+    /// Where the selection ends, in screen (AX top-left) coordinates.
+    static func selectionEndRect(expectedPID pid: pid_t) -> CGRect? {
+        guard case .safe(let element, _) = inspectFocusedElement(expectedPID: pid) else { return nil }
+        var ref: CFTypeRef?
+        var range = CFRange()
+        var end: Int?
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &ref) == .success,
+           let ref, CFGetTypeID(ref) == AXValueGetTypeID(),
+           AXValueGetValue(unsafeDowncast(ref, to: AXValue.self), .cfRange, &range) {
+            end = range.location + range.length
+        }
+        return readCaretRect(from: element, caretLocation: end)
     }
 
     /// Reads the exact caret bounding box in screen (AX top-left) coordinates.
@@ -911,7 +938,9 @@ public enum AccessibilityBridge {
         pressEnter: Bool,
         preserveClipboard: Bool,
         expectedTargetPID: pid_t?,
-        expectedBundleID: String? = nil
+        expectedBundleID: String? = nil,
+        expectedWindow: AXElementBox? = nil,
+        expectedSelection: String? = nil
     ) -> InsertionOutcome {
         guard !text.isEmpty || pressEnter else { return .nothingToInsert }
 
@@ -924,10 +953,25 @@ public enum AccessibilityBridge {
               NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
             return .notInserted(reason: "App changed")
         }
+        // Apps that never exposed a window cannot be checked; one that did must still match.
+        func windowUnchanged() -> Bool {
+            guard let expectedWindow else { return true }
+            guard let current = focusedWindow(of: targetPID) else { return false }
+            return expectedWindow.matches(current.element)
+        }
+        guard windowUnchanged() else { return .notInserted(reason: "Window changed") }
+        // A rewrite replaces the selection it was made from, never a newer one.
+        if let expectedSelection, readSelectedText(expectedPID: targetPID) != expectedSelection {
+            return .notInserted(reason: "Selection changed")
+        }
 
         // Inspect focused element to block auto-paste into password fields and try verified direct AX insert.
         let focusState = inspectFocusedElement(expectedPID: targetPID)
         if case .secure = focusState {
+            return .notInserted(reason: "Secure field")
+        }
+        // The field cannot be read, but macOS says a password is being typed somewhere.
+        if case .unavailableOrMismatch = focusState, IsSecureEventInputEnabled() {
             return .notInserted(reason: "Secure field")
         }
 
@@ -939,7 +983,7 @@ public enum AccessibilityBridge {
             case .inserted:
                 if pressEnter {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
+                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID, windowUnchanged() else { return }
                         sendKeyCombo(keyCode: CGKeyCode(kVK_Return), flags: [])
                     }
                 }
@@ -976,7 +1020,7 @@ public enum AccessibilityBridge {
 
             if pressEnter {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID, windowUnchanged() else { return }
                     sendKeyCombo(keyCode: CGKeyCode(kVK_Return), flags: [])
                 }
             }

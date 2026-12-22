@@ -289,12 +289,12 @@ public final class AutocompleteCoordinator {
         let target = AccessibilityBridge.captureFrontmostTarget()
         let auto = settings.autocomplete
         guard let pid = target.pid, AutocompleteEngine.isAppAllowed(
-            bundleID: target.bundleID, autocompleteSettings: auto, userExcludedBundleIDs: settings.excludedBundleIDs
+            bundleID: target.bundleID, autocompleteSettings: auto, userExcludedBundleIDs: settings.blockedBundleIDs()
         ) else { typedBuffer = ""; return }
         guard let seed = await readCursor(pid: pid, limit: auto.prefixLimit),
               !Task.isCancelled, appended.isEmpty,
               AutocompleteEngine.shouldTrigger(bundleID: target.bundleID, prefix: seed.prefix,
-                autocompleteSettings: auto, userExcludedBundleIDs: settings.excludedBundleIDs),
+                autocompleteSettings: auto, userExcludedBundleIDs: settings.blockedBundleIDs()),
               AutocompleteEngine.canComplete(prefix: seed.prefix, suffix: seed.suffix)
         else { return }
         let style = AppContextResolver.resolveStyle(
@@ -302,8 +302,9 @@ public final class AutocompleteCoordinator {
             customRules: settings.appStyleRules, bundleID: target.bundleID, appName: target.appName
         )
         let keychain = self.keychain
+        let localOnly = settings.localOnly
         let provider = await Task.detached(priority: .userInitiated) {
-            try? AutocompleteEngine.makeProvider(settings: auto, secrets: keychain)
+            try? AutocompleteEngine.makeProvider(settings: auto, localOnly: localOnly, secrets: keychain)
         }.value
         guard !Task.isCancelled, let provider else { return }
         var conversation: String?

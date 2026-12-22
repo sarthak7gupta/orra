@@ -2,7 +2,7 @@ import Foundation
 
 /// The inputs that can change which model actually runs. Identical text models share a check.
 public enum ModelProbe: Hashable, Sendable {
-    case speech(STTProviderKind, String, String, String)
+    case speech(STTProviderKind, String, String, [String])
     case text(LLMProviderKind, String, String)
 
     public var needsConsent: Bool {
@@ -12,11 +12,18 @@ public enum ModelProbe: Hashable, Sendable {
         }
     }
 
+    public var staysOnMac: Bool {
+        switch self {
+        case let .speech(provider, model, endpoint, _): provider.staysOnMac(model: model, endpoint: endpoint)
+        case let .text(provider, model, endpoint): provider.staysOnMac(model: model, endpoint: endpoint)
+        }
+    }
+
     public var managed: ManagedModel? {
         switch self {
-        case let .speech(.localWhisper, id, _, _): LocalWhisperModel(rawValue: id).map(ManagedModel.whisper)
+        case let .speech(.localWhisper, id, _, _): ManagedModel.speech(id: id)
         case let .speech(.parakeet, id, _, _): id == ManagedModel.parakeet.id ? .parakeet : nil
-        case let .text(.managed, id, _): ManagedModel.text.first { $0.id == id }
+        case let .text(.managed, id, _): ManagedModel.text(id: id)
         default: nil
         }
     }
@@ -40,6 +47,7 @@ public enum ModelProbe: Hashable, Sendable {
         guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "Select a model." }
         if needsInstall {
             guard let managed else { return "Select a valid local model." }
+            if managed.isCustom, !available.contains(managed) { return "\(managed.title) or its engine is missing. Check Local Models." }
             if !available.contains(managed) { return "Install \(managed.title) and its engine in Local Models." }
         }
         if let account, (secrets.readSecret(forKey: account) ?? "").isEmpty { return "Add an API key." }
@@ -47,16 +55,18 @@ public enum ModelProbe: Hashable, Sendable {
     }
 
     /// Use the production inference path with synthetic input only. Never use a microphone or user text.
-    public func run(secrets: SecretStoring, manager: LocalModelManager, session: URLSession = .shared) async throws {
+    public func run(localOnly: Bool, secrets: SecretStoring, manager: LocalModelManager, session: URLSession = .provider) async throws {
         try Task.checkCancellation()
         switch self {
-        case let .speech(provider, model, endpoint, language):
-            let settings = OrraSettings(sttProvider: provider, sttModel: model, sttCustomBaseURL: endpoint)
+        case let .speech(provider, model, endpoint, languages):
+            var settings = OrraSettings(sttProvider: provider, sttModel: model, sttCustomBaseURL: endpoint)
+            settings.localOnly = localOnly
             let stt = try ProviderFactory.makeSTT(settings: settings, secrets: secrets, modelManager: manager, session: session)
             let silence = AudioCaptureResult(samples: Array(repeating: 0, count: 16_000))
-            _ = try await stt.transcribe(audio: silence, language: language, hintPrompt: nil)
+            _ = try await stt.transcribe(audio: silence, languages: languages, hintPrompt: nil)
         case let .text(provider, model, endpoint):
-            let settings = OrraSettings(llmProvider: provider, llmModel: model, llmCustomBaseURL: endpoint)
+            var settings = OrraSettings(llmProvider: provider, llmModel: model, llmCustomBaseURL: endpoint)
+            settings.localOnly = localOnly
             guard let llm = try ProviderFactory.makeLLM(settings: settings, secrets: secrets, session: session, modelManager: manager) else {
                 throw OrraError.localModelMissing(model)
             }
@@ -76,7 +86,7 @@ extension OrraSettings {
     public var requiredModels: [ModelProbe: String] {
         var result: [ModelProbe: String] = [:]
         if dictationEnabled {
-            result[.speech(sttProvider, sttModel, sttCustomBaseURL, language)] = "Speech"
+            result[.speech(sttProvider, sttModel, sttCustomBaseURL, languages)] = "Speech"
             if llmProvider != .none {
                 result[.text(llmProvider, llmModel, llmCustomBaseURL)] = "Cleanup and commands"
             }

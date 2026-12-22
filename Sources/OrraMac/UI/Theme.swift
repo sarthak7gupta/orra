@@ -5,6 +5,28 @@ extension Color {
     static let orra = Color(red: 0.92, green: 0.16, blue: 0.34)
 }
 
+extension View {
+    /// Liquid Glass for floating overlays, with the older look before macOS 26.
+    @ViewBuilder
+    func floatingGlass(
+        in shape: some Shape,
+        @ViewBuilder fallback: () -> some View
+    ) -> some View {
+        if #available(macOS 26, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(content: fallback)
+        }
+    }
+}
+
+/// Brand color on switches only. A window-wide tint also colors every button and menu.
+struct OrraToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration).tint(.orra)
+    }
+}
+
 /// System Settings–style rounded square with a white symbol.
 struct IconTile: View {
     let systemName: String

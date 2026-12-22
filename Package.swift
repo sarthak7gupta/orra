@@ -30,6 +30,11 @@ let package = Package(
             name: "OrraCoreTests",
             dependencies: ["OrraCore"],
             path: "Tests/OrraCoreTests"
+        ),
+        .testTarget(
+            name: "OrraMacTests",
+            dependencies: ["OrraMac"],
+            path: "Tests/OrraMacTests"
         )
     ]
 )

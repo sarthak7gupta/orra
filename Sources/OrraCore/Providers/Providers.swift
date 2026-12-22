@@ -3,7 +3,7 @@ import Foundation
 public protocol STTProvider: Sendable {
     func transcribe(
         audio: AudioCaptureResult,
-        language: String?,
+        languages: [String],
         hintPrompt: String?
     ) async throws -> String
 }
@@ -39,7 +39,7 @@ public enum EndpointValidator {
             throw OrraError.invalidEndpoint("Base URL must not include query strings or fragments.")
         }
 
-        let isLoopback = host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+        let isLoopback = Self.isLoopback(host)
         if scheme == "https" {
             // Allowed for any host.
         } else if scheme == "http", isLoopback {
@@ -52,6 +52,18 @@ public enum EndpointValidator {
             throw OrraError.invalidEndpoint("Malformed endpoint URL.")
         }
         return url
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    }
+
+    /// True for a server on this Mac. Ollama runs `:cloud` and `-cloud` models on its own servers, so those do not count.
+    static func staysOnMac(model: String, endpoint: String, fallback: String) -> Bool {
+        let custom = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let host = try? validatedBaseURL(custom.isEmpty ? fallback : custom).host?.lowercased() else { return false }
+        let name = model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return isLoopback(host) && !name.hasSuffix(":cloud") && !name.hasSuffix("-cloud")
     }
 
     /// Validates a Gemini model identifier (rejects empty, `.`, `..`, slashes, or spaces).
@@ -77,6 +89,21 @@ public enum EndpointValidator {
     }
 }
 
+// MARK: - Provider Session
+
+/// A redirect would forward the key headers, audio and text to a host the user never approved.
+final class RedirectRefuser: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+extension URLSession {
+    /// For requests that carry a key or user content: nothing cached on disk, no redirects.
+    public static let provider = URLSession(configuration: .ephemeral, delegate: RedirectRefuser(), delegateQueue: nil)
+}
+
 // MARK: - OpenAI-Compatible STT (Groq Whisper, OpenAI, Custom)
 
 public struct OpenAICompatibleSTTProvider: STTProvider {
@@ -85,7 +112,7 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
     public let model: String
     private let session: URLSession
 
-    public init(baseURL: String, apiKey: String, model: String, session: URLSession = .shared) {
+    public init(baseURL: String, apiKey: String, model: String, session: URLSession = .provider) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -94,7 +121,7 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
 
     public func transcribe(
         audio: AudioCaptureResult,
-        language: String?,
+        languages: [String],
         hintPrompt: String?
     ) async throws -> String {
         let base = try EndpointValidator.validatedBaseURL(baseURL)
@@ -118,8 +145,9 @@ public struct OpenAICompatibleSTTProvider: STTProvider {
 
         appendField("model", model)
         appendField("response_format", "json")
-        if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
-            appendField("language", language)
+        // The API takes one language. With several, it detects.
+        if languages.count == 1 {
+            appendField("language", SpeechLanguage.base(languages[0]))
         }
         if let hintPrompt = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hintPrompt.isEmpty {
             appendField("prompt", hintPrompt)
@@ -161,7 +189,7 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
     public let model: String
     private let session: URLSession
 
-    public init(baseURL: String, apiKey: String, model: String, session: URLSession = .shared) {
+    public init(baseURL: String, apiKey: String, model: String, session: URLSession = .provider) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,12 +232,14 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
             struct Choice: Decodable {
                 struct Message: Decodable { let content: String? }
                 let message: Message
+                let finish_reason: String?
             }
             let choices: [Choice]
         }
 
         do {
             let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
+            if decoded.choices.first?.finish_reason == "length" { throw OrraError.incompleteResponse }
             let trimmed = decoded.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty completion response.")
@@ -243,7 +273,7 @@ public struct AnthropicLLMProvider: LLMProvider {
         baseURL: String = LLMProviderKind.anthropic.defaultBaseURL,
         apiKey: String,
         model: String,
-        session: URLSession = .shared
+        session: URLSession = .provider
     ) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
@@ -291,10 +321,12 @@ public struct AnthropicLLMProvider: LLMProvider {
         struct AnthropicResponse: Decodable {
             struct ContentBlock: Decodable { let type: String; let text: String? }
             let content: [ContentBlock]
+            let stop_reason: String?
         }
 
         do {
             let decoded = try JSONDecoder().decode(AnthropicResponse.self, from: data)
+            if decoded.stop_reason == "max_tokens" { throw OrraError.incompleteResponse }
             let trimmed = decoded.content.compactMap(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty Anthropic response.")
@@ -320,7 +352,7 @@ public struct GeminiLLMProvider: LLMProvider {
         baseURL: String = LLMProviderKind.gemini.defaultBaseURL,
         apiKey: String,
         model: String,
-        session: URLSession = .shared
+        session: URLSession = .provider
     ) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
@@ -372,12 +404,14 @@ public struct GeminiLLMProvider: LLMProvider {
                     let parts: [Part]?
                 }
                 let content: Content?
+                let finishReason: String?
             }
             let candidates: [Candidate]?
         }
 
         do {
             let decoded = try JSONDecoder().decode(GeminiResponse.self, from: data)
+            if decoded.candidates?.first?.finishReason == "MAX_TOKENS" { throw OrraError.incompleteResponse }
             let trimmed = (decoded.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -432,19 +466,22 @@ public enum ProviderFactory {
         settings: OrraSettings,
         secrets: SecretStoring,
         modelManager: LocalModelManager = LocalModelManager(),
-        session: URLSession = .shared
+        session: URLSession = .provider
     ) throws -> STTProvider {
+        guard !settings.localOnly
+                || settings.sttProvider.staysOnMac(model: settings.sttModel, endpoint: settings.sttCustomBaseURL) else {
+            throw OrraError.blockedByLocalOnly(settings.sttProvider.displayName)
+        }
         switch settings.sttProvider {
         case .appleSpeech:
             return AppleSpeechSTTProvider()
         case .parakeet:
             return try ManagedEngine(model: .parakeet, manager: modelManager)
         case .localWhisper:
-            let selected = LocalWhisperModel(rawValue: settings.sttModel) ?? .baseEn
-            let managed = ManagedModel.whisper(selected)
+            let managed = ManagedModel.speech(id: settings.sttModel) ?? .whisper(.baseEn)
             let path = modelManager.engineURL(managed).path
             let helper = FileManager.default.fileExists(atPath: path) ? try modelManager.verifiedEngine(managed).path : nil
-            return try LocalWhisperSTTProvider(modelURL: modelManager.modelURL(for: selected), executablePath: helper)
+            return try LocalWhisperSTTProvider(modelURL: modelManager.location(managed), executablePath: helper)
         case .gemini:
             let keyAccount = apiKeyAccount(forSTT: .gemini)
             let key = secrets.readSecret(forKey: keyAccount) ?? ""
@@ -476,12 +513,15 @@ public enum ProviderFactory {
     public static func makeLLM(
         settings: OrraSettings,
         secrets: SecretStoring,
-        session: URLSession = .shared,
+        session: URLSession = .provider,
         modelManager: LocalModelManager = LocalModelManager()
     ) throws -> LLMProvider? {
         guard settings.llmProvider != .none else { return nil }
+        // Same as cleanup being off: the transcript is still inserted, with offline formatting only.
+        guard !settings.localOnly
+                || settings.llmProvider.staysOnMac(model: settings.llmModel, endpoint: settings.llmCustomBaseURL) else { return nil }
         if settings.llmProvider == .managed {
-            guard let model = ManagedModel.text.first(where: { $0.id == settings.llmModel }) else {
+            guard let model = ManagedModel.text(id: settings.llmModel) else {
                 throw OrraError.localModelMissing(settings.llmModel)
             }
             return try ManagedEngine(model: model, manager: modelManager)
@@ -514,23 +554,81 @@ public enum ProviderFactory {
     }
 }
 
+extension ProviderFactory {
+    /// The model that edits selected text: the chosen cloud, server or custom model, else the on-device Qwen
+    /// that also serves Tab suggestions, so editing works with dictation cleanup off.
+    public static func makeEditor(
+        settings: OrraSettings,
+        secrets: SecretStoring,
+        modelManager: LocalModelManager = LocalModelManager()
+    ) throws -> LLMProvider? {
+        if settings.llmProvider != .managed || ManagedModel.text(id: settings.llmModel)?.isCustom == true
+            || !modelManager.installed(.qwen35Base),
+           let llm = try makeLLM(settings: settings, secrets: secrets, modelManager: modelManager) {
+            return llm
+        }
+        return modelManager.installed(.qwen35Base) ? LocalEditor(manager: modelManager) : nil
+    }
+}
+
 public struct DictationProcessor: Sendable {
     public init() {}
+
+    public static let maxSelection = 12_000
+
+    /// Used by voice commands and the edit menu. The result replaces the user's text, so it is all or nothing.
+    public static func edit(
+        instruction: String,
+        selectedText: String?,
+        appName: String?,
+        llm: LLMProvider
+    ) async throws -> String {
+        try await edit(instruction: instruction, examples: [], selectedText: selectedText, appName: appName, llm: llm)
+    }
+
+    public static func edit(_ edit: TextEdit, selectedText: String, appName: String?, llm: LLMProvider) async throws -> String {
+        try await self.edit(instruction: edit.instruction, examples: edit.examples, selectedText: selectedText, appName: appName, llm: llm)
+    }
+
+    private static func edit(
+        instruction: String,
+        examples: [(before: String, after: String)],
+        selectedText: String?,
+        appName: String?,
+        llm: LLMProvider
+    ) async throws -> String {
+        let selected = selectedText ?? ""
+        // The command-line engine stops at 2,048 tokens without saying so.
+        guard selected.count <= maxSelection, !(llm is ManagedEngine) || selected.utf8.count <= 6_000 else {
+            throw OrraError.selectionTooLong
+        }
+        func prompt(_ text: String) -> PromptPair {
+            TextPipeline.buildCommandModePrompt(instruction: instruction, selectedText: text, activeAppName: appName)
+        }
+        var request = prompt(selected)
+        request.examples = examples.map { .init(user: prompt($0.before).user, reply: $0.after) }
+        let edited = try await llm.complete(prompt: request)
+        guard selected.contains(where: { !$0.isWhitespace }) else { return edited }
+        // Selecting a whole line often includes its line break. Keep it.
+        let leading = selected.prefix(while: \.isWhitespace)
+        let trailing = selected.reversed().prefix(while: \.isWhitespace).reversed()
+        return leading + edited.trimmingCharacters(in: .whitespacesAndNewlines) + trailing
+    }
 
     public func process(
         audio: AudioCaptureResult,
         settings: OrraSettings,
         stt: STTProvider,
         resolveLLM: @Sendable () throws -> LLMProvider?,
+        resolveEditor: (@Sendable () throws -> LLMProvider?)? = nil,
         context: DictationContext = DictationContext(),
         onStage: (@Sendable (ProcessingStage) -> Void)? = nil
     ) async throws -> PipelineResult {
         onStage?(.transcribing)
         let hint = TextPipeline.buildSTTHintPrompt(dictionary: settings.dictionary)
-        let trimmedLang = settings.language.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawTranscript = try await stt.transcribe(
             audio: audio,
-            language: trimmedLang.isEmpty ? nil : trimmedLang,
+            languages: settings.languages,
             hintPrompt: hint
         ).trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -579,16 +677,17 @@ public struct DictationProcessor: Sendable {
             wakePhrase: settings.wakePhrase,
             hasSelectedText: !(safeSelectedText?.isEmpty ?? true)
         ) {
-            guard let llm = try resolveLLM() else {
+            let editor = if let resolveEditor { try resolveEditor() } else { try resolveLLM() }
+            guard let llm = editor else {
                 throw OrraError.commandModeRequiresLLM
             }
             onStage?(.polishing)
-            let prompt = TextPipeline.buildCommandModePrompt(
+            let rewritten = try await Self.edit(
                 instruction: commandMatch.instruction,
                 selectedText: safeSelectedText,
-                activeAppName: context.appName
+                appName: context.appName,
+                llm: llm
             )
-            let rewritten = try await llm.complete(prompt: prompt)
             return PipelineResult(
                 rawTranscript: rawTranscript,
                 finalText: rewritten,
@@ -613,7 +712,8 @@ public struct DictationProcessor: Sendable {
                 activeAppName: context.appName,
                 screenContext: safeScreenContext
             )
-            processed = try await llm.complete(prompt: prompt)
+            // A cut-off cleanup would lose words. Insert the transcript as spoken instead.
+            do { processed = try await llm.complete(prompt: prompt) } catch OrraError.incompleteResponse {}
         }
 
         processed = TextPipeline.normalizeSpokenNumbers(processed)
@@ -633,6 +733,7 @@ public struct DictationProcessor: Sendable {
 /// Maps HTTP status codes to safe, redacted user-facing messages without echoing raw response bodies.
 internal func safeHTTPStatusMessage(_ statusCode: Int) -> String {
     switch statusCode {
+    case 300...399: return "The endpoint redirected — enter its final URL."
     case 400: return "Bad request — check your model name and settings."
     case 401, 403: return "Authentication failed — check your API key."
     case 404: return "Endpoint or model not found."

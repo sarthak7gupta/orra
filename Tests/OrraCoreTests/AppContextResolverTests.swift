@@ -49,6 +49,18 @@ struct AppContextResolverTests {
         ) == .raw)
     }
 
+    @Test("A saved language keeps real codes and turns anything else into auto-detect")
+    func savedLanguage() throws {
+        #expect(SpeechLanguage.valid(["es", "EN", "pt-BR", "zh_TW", " es ", "Spanish", "xx", "", "-", "en-\u{0}"]) == ["es", "en", "pt-BR", "zh_TW"])
+        func load(_ json: String) throws -> [String] { try JSONDecoder().decode(OrraSettings.self, from: Data(json.utf8)).languages }
+        #expect(try load(#"{"language":"en, es"}"#) == ["en", "es"])
+        #expect(try load(#"{"language":""}"#) == [])
+        #expect(try load(#"{"languages":["fr"],"language":"en"}"#) == ["fr"])
+        #expect(try load(String(decoding: JSONEncoder().encode(OrraSettings(languages: ["hi", "en"])), as: UTF8.self)) == ["hi", "en"])
+        let names = SpeechLanguage.codes.map(SpeechLanguage.name)
+        #expect(Set(names).count == names.count && zip(names, SpeechLanguage.codes).allSatisfy { $0 != $1 })
+    }
+
     @Test("Custom rules override built-in defaults by bundleID or appName")
     func customRulePriority() {
         let rules = [
@@ -76,6 +88,8 @@ struct AppContextResolverTests {
     func privacyExclusions() {
         #expect(AppContextResolver.isExcluded(bundleID: "com.1password.1password", userExcluded: []) == true)
         #expect(AppContextResolver.isExcluded(bundleID: "COM.APPLE.KEYCHAINACCESS", userExcluded: []) == true)
+        #expect(AppContextResolver.isExcluded(bundleID: "org.keepassxc.keepassxc", userExcluded: []) == true)
+        #expect(AppContextResolver.isExcluded(bundleID: "com.markmcguill.strongbox", userExcluded: []) == true)
         #expect(AppContextResolver.isExcluded(bundleID: "com.bank.app", userExcluded: ["com.bank.app"]) == true)
         #expect(AppContextResolver.isExcluded(bundleID: "com.apple.Notes", userExcluded: []) == false)
         #expect(AppContextResolver.isExcluded(bundleID: nil, userExcluded: ["com.bank.app"]) == false)
@@ -84,7 +98,7 @@ struct AppContextResolverTests {
     @Test("Screen context is JSON-isolated in user payload, capped to 1500 chars, and opt-in only")
     func screenContextOptInAndIsolation() async throws {
         struct MockSTT: STTProvider {
-            func transcribe(audio: AudioCaptureResult, language: String?, hintPrompt: String?) async throws -> String {
+            func transcribe(audio: AudioCaptureResult, languages: [String], hintPrompt: String?) async throws -> String {
                 "email krzysztof about the release"
             }
         }
@@ -130,7 +144,7 @@ struct AppContextResolverTests {
     func excludedAppDefenseInDepthAndCustomRaw() async throws {
         struct MockSTT: STTProvider {
             let text: String
-            func transcribe(audio: AudioCaptureResult, language: String?, hintPrompt: String?) async throws -> String { text }
+            func transcribe(audio: AudioCaptureResult, languages: [String], hintPrompt: String?) async throws -> String { text }
         }
         final class CapturingLLM: LLMProvider, @unchecked Sendable {
             var lastPrompt: PromptPair?

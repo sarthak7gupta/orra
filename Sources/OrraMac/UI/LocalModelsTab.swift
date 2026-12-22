@@ -10,10 +10,81 @@ struct LocalTextPicker: View {
             ForEach(ManagedModel.text) { model in
                 Text(model.title).tag(model.id)
             }
+            CustomModelOptions(models: controller.settings.customModels.filter { !$0.speech })
         }
         .onChange(of: selection) { _, _ in controller.persistSettings() }
+        AddModelButton(controller: controller, speech: false) { selection = $0.id }
         if !controller.downloadedModels.contains(where: { $0.id == selection }) {
-            Text("Install this model in Local Models before use.").foregroundStyle(.orange)
+            Text(selection.hasPrefix("/") ? "This file was moved or deleted. Choose it again." : "Install this model in Local Models before use.")
+                .foregroundStyle(.orange)
+        }
+    }
+}
+
+/// The user's own files, as extra choices in a model picker.
+struct CustomModelOptions: View {
+    let models: [CustomModel]
+
+    var body: some View {
+        if !models.isEmpty {
+            Divider()
+            ForEach(models) { Text("\($0.name) · Custom").tag($0.id) }
+        }
+    }
+}
+
+/// Lists model files other apps already downloaded, or opens any file.
+struct AddModelButton: View {
+    let controller: AppController
+    /// Limits the choice to speech or text models. Nil accepts both.
+    var speech: Bool?
+    var added: (CustomModel) -> Void = { _ in }
+    @State private var found: [FoundModel] = []
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Menu("Use a Model You Have…", systemImage: "externaldrive") {
+                Section(found.isEmpty ? "No models from other apps found" : "Found on this Mac") {
+                    ForEach(found) { model in
+                        Button("\(model.name) (\(model.source))") { add(model.url) }
+                    }
+                }
+                Button("Choose File…", action: choose)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.bordered)
+            .fixedSize()
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            let all = await Task.detached { FoundModel.all() }.value
+            found = all.filter { speech == nil || ($0.url.pathExtension == "bin") == speech }
+        }
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a GGUF text model or a whisper.cpp speech model. Orra uses the file where it is."
+        panel.showsHiddenFiles = true // Ollama and LM Studio keep models in hidden folders.
+        panel.resolvesAliases = false // Hugging Face links have readable names, the files behind them don't.
+        panel.prompt = "Use"
+        if panel.runModal() == .OK, let url = panel.url { add(url) }
+    }
+
+    private func add(_ url: URL) {
+        problem = nil
+        do {
+            let name = found.first { $0.url.path == url.path }?.name
+            if let speech, try CustomModel(file: url).speech != speech {
+                problem = speech ? "That is a text model. Choose it under AI Cleanup or Autocomplete." : "That is a speech model. Choose it under Speech-to-Text."
+                return
+            }
+            added(try controller.addModel(url, name: name))
+        } catch {
+            problem = error.localizedDescription
         }
     }
 }
@@ -29,28 +100,34 @@ struct LocalModelsTab: View {
                 Text("Models come from Hugging Face and engines from Orra releases on GitHub. Each model has its own terms. External installations are left alone.")
                     .foregroundStyle(.secondary)
             }
-            Section("Speech recognition") {
+            SearchableSection("Speech recognition") {
                 ForEach(ManagedModel.speech) { row($0) }
             }
-            Section("Text cleanup, commands and autocomplete") {
+            SearchableSection("Text cleanup, commands and autocomplete") {
                 ForEach(ManagedModel.text) { row($0) }
                 Text("Choosing a completion model does not enable autocomplete. Turn it on in Autocomplete when ready.")
                     .font(.caption)
             }
+            SearchableSection("Your own models") {
+                Text("Use a model that Ollama, LM Studio or another app already downloaded. Orra reads the file where it is and never changes or deletes it. If that app removes it, choose another model here.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(controller.settings.customModels) { row($0.managed, name: $0.name) }
+                AddModelButton(controller: controller)
+            }
         }
         .formStyle(.grouped)
-        .navigationTitle("Local Models")
         .onAppear { controller.refreshDownloadedModels() }
-        .confirmationDialog("Delete \(deletion?.title ?? "model")?",
+        .confirmationDialog("\(deletion?.isCustom == true ? "Remove" : "Delete") \(deletion?.title ?? "model")?",
                             isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
                             titleVisibility: .visible, presenting: deletion) { model in
-            Button("Delete model", role: .destructive) { controller.deleteModel(model) }
-        } message: { _ in
-            Text("If selected, speech will switch to Apple Speech. Cleanup and autocomplete using this model will turn off. You can install it again later.")
+            Button(model.isCustom ? "Remove from Orra" : "Delete model", role: .destructive) { controller.deleteModel(model) }
+        } message: { model in
+            Text("If selected, speech will switch to Apple Speech. Cleanup and autocomplete using this model will turn off. "
+                 + (model.isCustom ? "The file itself stays where it is." : "You can install it again later."))
         }
     }
 
-    private func row(_ model: ManagedModel) -> some View {
+    private func row(_ model: ManagedModel, name: String? = nil) -> some View {
         let installed = controller.downloadedModels.contains(model)
         let ready = controller.modelManager.hasEngine(model)
         let settings = controller.settings
@@ -62,7 +139,7 @@ struct LocalModelsTab: View {
         let busy = controller.modelDownloadProgress.keys.contains { $0.engine == model.engine }
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(model.title).fontWeight(.medium)
+                Text(name.map { "\($0) · Custom" } ?? model.title).fontWeight(.medium)
                 Spacer()
                 if selected {
                     Label("Selected", systemImage: "checkmark")
@@ -83,14 +160,22 @@ struct LocalModelsTab: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if selected && !installed && controller.modelDownloadProgress[model] == nil {
-                Text("Install this model before use.").font(.caption).foregroundStyle(.orange)
+                Text(model.isCustom ? "This file was moved or deleted." : "Install this model before use.").font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Link("Model card ↗", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
+                if model.isCustom {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.id)])
+                    }
+                    .disabled(!installed)
+                    .help(model.id)
+                } else {
+                    Link("Model card ↗", destination: URL(string: "https://huggingface.co/\(model.repository)")!)
+                }
                 Spacer()
                 let alreadySelected = speech || (model.isBaseCompletionModel ? completion : (cleanup && completion))
                 Group {
-                    if ManagedModel.speech.contains(model) {
+                    if model.isSpeech {
                         Button("Use") {
                             controller.settings.sttProvider = model == .parakeet ? .parakeet : .localWhisper
                             controller.settings.sttModel = model.id
@@ -101,6 +186,7 @@ struct LocalModelsTab: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(.orra)
                 .fixedSize()
                 .disabled(!installed || !ready || alreadySelected || controller.modelDownloadProgress[model] != nil)
                 .help(!installed || !ready ? "Finish installing this model and its engine first." :
@@ -120,10 +206,12 @@ struct LocalModelsTab: View {
                     }
                     Button("Cancel") { controller.cancelInstall(model) }
                 } else {
-                    Button(installed ? (ready ? "Update" : "Install engine") : "Install") { controller.installModel(model) }
-                        .disabled(busy)
-                    if installed {
-                        Button("Delete", role: .destructive) { deletion = model }
+                    if !model.isCustom || !ready {
+                        Button(installed || model.isCustom ? (ready ? "Update" : "Install engine") : "Install") { controller.installModel(model) }
+                            .disabled(busy)
+                    }
+                    if installed || model.isCustom {
+                        Button(model.isCustom ? "Remove" : "Delete", role: .destructive) { deletion = model }
                             .disabled(busy || controller.isRecording || controller.isProcessing)
                     }
                 }

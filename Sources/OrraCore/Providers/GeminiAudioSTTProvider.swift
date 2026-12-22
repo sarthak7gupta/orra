@@ -15,7 +15,7 @@ public struct GeminiAudioSTTProvider: STTProvider {
         baseURL: String = STTProviderKind.gemini.defaultBaseURL,
         apiKey: String,
         model: String = STTProviderKind.gemini.defaultModel,
-        session: URLSession = .shared
+        session: URLSession = .provider
     ) {
         self.baseURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
@@ -25,7 +25,7 @@ public struct GeminiAudioSTTProvider: STTProvider {
 
     public func transcribe(
         audio: AudioCaptureResult,
-        language: String?,
+        languages: [String],
         hintPrompt: String?
     ) async throws -> String {
         let base = try EndpointValidator.validatedBaseURL(baseURL)
@@ -46,8 +46,8 @@ public struct GeminiAudioSTTProvider: STTProvider {
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         var systemText = "You are a speech-to-text transcription engine. Transcribe the spoken audio verbatim. Output ONLY the transcript text with no preamble or commentary."
-        if let language = language?.trimmingCharacters(in: .whitespacesAndNewlines), !language.isEmpty {
-            systemText += " Expected language: \(language)."
+        if !languages.isEmpty {
+            systemText += " Expected language: \(languages.map { Locale(identifier: "en").localizedString(forIdentifier: $0) ?? $0 }.joined(separator: " or "))."
         }
         if let hintPrompt = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hintPrompt.isEmpty {
             systemText += " Preferred vocabulary spellings: \(hintPrompt)."

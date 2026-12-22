@@ -32,9 +32,10 @@ public final class AppController {
     private var installations: [ManagedModel: [Date]] = [:]
 
     var checkingModels: Bool { checkTask != nil }
-    var usesExternalModels: Bool { settings.requiredModels.keys.contains(where: \.needsConsent) }
+    var usesExternalModels: Bool { !settings.localOnly && settings.requiredModels.keys.contains(where: \.needsConsent) }
 
     var setupIssues: [String] {
+        guard !settings.paused else { return [] }
         var issues: [String] = []
         for (probe, feature) in settings.requiredModels {
             if let error = modelErrors[probe] {
@@ -56,6 +57,7 @@ public final class AppController {
     }
 
     public var statusText: String {
+        if settings.paused { return settings.pausedUntil.map { "Paused until \(Self.time($0))" } ?? "Paused" }
         if let activity { return activity }
         if checkingModels { return "Checking models…" }
         if !setupIssues.isEmpty { return "Setup required" }
@@ -94,6 +96,8 @@ public final class AppController {
 
     private var processingTask: Task<Void, Never>?
     private var processingGeneration: UInt64 = 0
+    private var editMenuOpen = false
+    private let editMenuTarget = EditMenuTarget()
     private var silenceChunker = SilenceChunker()
     private var recordingTarget = TargetAppContext(pid: nil, appName: nil)
     private var streamingSessionActive = false
@@ -105,10 +109,16 @@ public final class AppController {
     private var streamingCombinedFinal: [String] = []
     private var streamingTotalDuration: Double = 0
     private var observers: [NSObjectProtocol] = []
+    private var pauseEnd: DispatchWorkItem?
 
     public init() {
-        let loaded = store.loadSettings()
+        // Before any model check or dictation can create a new one.
+        InferenceTempFiles.removeAbandoned()
+        modelManager.terminateOrphanedServer()
+        var loaded = store.loadSettings()
+        loaded.endFinishedPauses()
         self.settings = loaded
+        modelManager.setCustomModels(loaded.customModels)
         self.history = store.loadHistory()
         self.autocomplete = AutocompleteCoordinator(keychain: keychain)
         self.autocorrectProfile = autocorrect.profile
@@ -175,13 +185,15 @@ public final class AppController {
             self?.handleGestureAction(action)
         }
         hotkeyMonitor.onTypingEvent = { [weak self] event in
-            guard let self else { return false }
+            // Keys pressed in the edit menu are not typing.
+            guard let self, !self.editMenuOpen else { return false }
             if self.autocomplete.handleKeyDown(event) {
                 self.autocorrect.resetBuffer()
                 return true
             }
             return self.autocorrect.handleKeyDown(event)
         }
+        hotkeyMonitor.onEditShortcut = { [weak self] in self?.showEditMenu() }
         hotkeyMonitor.onPointerEvent = { [weak self] in
             self?.autocomplete.dismissIfActive()
             self?.autocorrect.resetBuffer()
@@ -193,6 +205,7 @@ public final class AppController {
         refreshPermissions()
         launchAtLoginEnabled = LaunchAtLoginController.isEnabled
         startHotkeyMonitorIfPossible()
+        schedulePauseEnd()
     }
 
     // MARK: - System Observers (Registered Independently of Event Tap)
@@ -291,6 +304,7 @@ public final class AppController {
 
     /// Never send a test to an external provider without a click on Test Models.
     func checkModels(manual: Bool = false, invalidate: Bool = false) {
+        guard !settings.paused else { return }
         let probes = Set(settings.requiredModels.keys)
         let authorized = speechRecognitionStatus == .authorized
         var latest: [ManagedModel: [Date]] = [:]
@@ -316,7 +330,9 @@ public final class AppController {
         let available = Set(latest.keys)
         var pending: [ModelProbe] = []
         for probe in probes {
-            if case .speech(.appleSpeech, _, _, let language) = probe, !authorized || !AppleSpeechSTTProvider.supportsOnDevice(language: language) {
+            if settings.localOnly && !probe.staysOnMac {
+                modelErrors[probe] = "Blocked by Local Only. Choose an on-device model."
+            } else if case .speech(.appleSpeech, _, _, let languages) = probe, !authorized || !AppleSpeechSTTProvider.supportsOnDevice(languages: languages) {
                 modelErrors[probe] = authorized ? "On-device speech unavailable. Check the language in Styles." : "Allow Speech Recognition."
             } else if let issue = probe.configurationIssue(available: available, secrets: keychain) {
                 modelErrors[probe] = issue
@@ -332,7 +348,7 @@ public final class AppController {
             for probe in pending {
                 do {
                     try Task.checkCancellation()
-                    try await probe.run(secrets: keychain, manager: modelManager)
+                    try await probe.run(localOnly: settings.localOnly, secrets: keychain, manager: modelManager)
                     try Task.checkCancellation()
                     checkedModels.insert(probe)
                 } catch {
@@ -364,8 +380,20 @@ public final class AppController {
     // MARK: - Local Model Manager
 
     func refreshDownloadedModels() {
-        downloadedModels = Set(ManagedModel.all.filter(modelManager.installed))
+        downloadedModels = Set((ManagedModel.all + settings.customModels.map(\.managed)).filter(modelManager.installed))
         checkModels()
+    }
+
+    /// Adds a file from another app to the list and fetches the engine it needs.
+    func addModel(_ file: URL, name: String?) throws -> CustomModel {
+        if let existing = settings.customModels.first(where: { $0.path == file.path }) { return existing }
+        let model = try CustomModel(file: file, name: name)
+        settings.customModels.append(model)
+        modelManager.setCustomModels(settings.customModels)
+        persistSettings()
+        refreshDownloadedModels()
+        if !modelManager.hasEngine(model.managed) { installModel(model.managed) }
+        return model
     }
 
     func installModel(_ model: ManagedModel) {
@@ -407,6 +435,10 @@ public final class AppController {
         guard modelTasks[model] == nil, !isProcessing, !isRecording else { return }
         do {
             autocomplete.dismiss()
+            if model.isCustom {
+                settings.customModels.removeAll { $0.managed == model }
+                modelManager.setCustomModels(settings.customModels)
+            }
             try modelManager.remove(model)
             if settings.sttProvider == .parakeet && model == .parakeet ||
                 settings.sttProvider == .localWhisper && settings.sttModel == model.id {
@@ -476,6 +508,7 @@ public final class AppController {
     }
 
     public func startHotkeyMonitorIfPossible() {
+        guard !settings.paused else { return }
         hotkeyActive = hotkeyMonitor.start()
         activeKeyboardTap = hotkeyMonitor.isActiveTap
     }
@@ -502,14 +535,89 @@ public final class AppController {
         }
     }
 
+    /// While paused the event tap is gone, so Orra receives no keystrokes at all.
+    func setPaused(_ paused: Bool, until end: Date? = nil) {
+        guard paused != settings.paused else { return }
+        settings.paused = paused
+        settings.pausedUntil = paused ? end : nil
+        schedulePauseEnd()
+        if paused {
+            cancelEverything()
+            checkTask?.cancel()
+            checkTask = nil
+            hotkeyMonitor.stop()
+            hotkeyActive = false
+            activeKeyboardTap = false
+            Task {
+                await LlamaServerClient.shared.shutdown()
+                await LlamaServerClient.custom.shutdown()
+            }
+        }
+        persistSettings()
+        guard !paused else { return }
+        startHotkeyMonitorIfPossible()
+        checkModels(invalidate: true)
+    }
+
+    private func schedulePauseEnd() {
+        pauseEnd?.cancel()
+        pauseEnd = nil
+        guard settings.paused, let end = settings.pausedUntil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.setPaused(false) }
+        }
+        pauseEnd = work
+        // Wall-clock time, so time spent asleep counts.
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + max(0, end.timeIntervalSinceNow), execute: work)
+    }
+
+    /// Turns every feature off in one app. A nil end resumes it.
+    func pause(app bundleID: String, until end: Date?) {
+        settings.endFinishedPauses()
+        settings.appPauses[bundleID] = end
+        if end != nil, isRecording || isProcessing, recordingTarget.bundleID == bundleID {
+            cancelEverything()
+        }
+        autocorrect.resetBuffer()
+        persistSettings()
+    }
+
+    /// "3:15 PM", or "tomorrow at 6:00 AM".
+    static func time(_ date: Date) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDateInToday(date) ? time : "tomorrow at \(time)"
+    }
+
+    private func isPausedInFrontApp() -> Bool {
+        let target = AccessibilityBridge.captureFrontmostTarget()
+        guard let end = settings.pauseEnd(in: target.bundleID) else { return false }
+        pill.show(state: .notice("Paused in \(target.appName ?? "this app") until \(Self.time(end))"))
+        return true
+    }
+
+    func setLocalOnly(_ localOnly: Bool) {
+        guard localOnly != settings.localOnly else { return }
+        // Work already under way was started with the old setting.
+        if localOnly, isRecording || isProcessing, settings.requiredModels.keys.contains(where: { !$0.staysOnMac }) {
+            cancelEverything()
+        }
+        settings.localOnly = localOnly
+        persistSettings()
+        checkModels(invalidate: true)
+    }
+
     public func persistSettings() {
         hotkeyMonitor.setTriggerKey(settings.triggerKey)
         if !settings.dictationEnabled && isRecording {
             cancelEverything()
         }
         autocomplete.dismiss()
-        if !settings.autocomplete.enabled || !settings.autocomplete.usesLocalBaseModel {
+        if !settings.autocomplete.enabled || settings.autocomplete.provider != .managed
+            || settings.autocomplete.model != ManagedModel.qwen35Base.id {
             Task { await LlamaServerClient.shared.shutdown() }
+        }
+        if !settings.requiredModels.keys.contains(where: { $0.managed?.isCustom == true && $0.managed?.isSpeech == false }) {
+            Task { await LlamaServerClient.custom.shutdown() }
         }
         if !settings.autocorrect.enabled {
             autocorrect.resetBuffer()
@@ -621,7 +729,14 @@ public final class AppController {
 
     @discardableResult
     private func startRecording(handsFree: Bool) -> Bool {
-        guard !isRecording else { return false }
+        guard !isRecording, !settings.paused, !isPausedInFrontApp() else { return false }
+        // Say so before the user speaks, not after.
+        if settings.localOnly, !settings.sttProvider.staysOnMac(model: settings.sttModel, endpoint: settings.sttCustomBaseURL) {
+            let msg = OrraError.blockedByLocalOnly(settings.sttProvider.displayName).localizedDescription
+            lastError = msg
+            pill.show(state: .error(msg))
+            return false
+        }
         if isProcessing {
             pill.show(state: .notice("Still finishing previous dictation…"))
             return false
@@ -750,9 +865,10 @@ public final class AppController {
 
         // Never inspect AX selection or screen context on excluded apps (e.g., 1Password, Keychain).
         let canUseCommandMode = !isExcludedApp
-            && !currentSettings.wakePhrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && currentSettings.llmProvider != .none
+            && currentSettings.editEnabled
+            && canEdit
             && effectiveStyle != .raw
+        let targetWindow = AccessibilityBridge.focusedWindow(of: target.pid)
         let selectedText = canUseCommandMode ? AccessibilityBridge.readSelectedText(expectedPID: target.pid) : nil
 
         let screenContext: String? = (currentSettings.includeScreenContext && !isExcludedApp && effectiveStyle != .raw)
@@ -801,6 +917,9 @@ public final class AppController {
                     resolveLLM: {
                         try ProviderFactory.makeLLM(settings: currentSettings, secrets: keychain)
                     },
+                    resolveEditor: {
+                        try ProviderFactory.makeEditor(settings: currentSettings, secrets: keychain, modelManager: modelManager)
+                    },
                     context: dictationContext,
                     onStage: { [weak self] stage in
                         Task { @MainActor in
@@ -834,7 +953,9 @@ public final class AppController {
                     pressEnter: result.shouldPressEnter,
                     preserveClipboard: currentSettings.preserveClipboard,
                     expectedTargetPID: target.pid,
-                    expectedBundleID: target.bundleID
+                    expectedBundleID: target.bundleID,
+                    expectedWindow: targetWindow,
+                    expectedSelection: result.wasCommandMode ? selectedText : nil
                 )
 
                 switch outcome {
@@ -851,11 +972,7 @@ public final class AppController {
                     durationSeconds: result.durationSeconds,
                     wasCommandMode: result.wasCommandMode
                 )
-                self.history.insert(entry, at: 0)
-                if self.history.count > SettingsStore.maxHistoryEntries {
-                    self.history = Array(self.history.prefix(SettingsStore.maxHistoryEntries))
-                }
-                self.store.saveHistory(self.history)
+                self.record(entry)
             } catch is CancellationError {
                 guard self.processingGeneration == activeGeneration else { return }
                 self.activity = nil
@@ -865,6 +982,110 @@ public final class AppController {
                 self.lastError = error.localizedDescription
                 self.activity = nil
                 self.pill.show(state: .error(error.localizedDescription))
+            }
+        }
+    }
+
+    // MARK: - Edit Selected Text
+
+    /// Whether any model could do an edit, without reading a key or loading anything.
+    var canEdit: Bool {
+        modelManager.installed(.qwen35Base) || settings.llmProvider != .none
+            && (!settings.localOnly || settings.llmProvider.staysOnMac(model: settings.llmModel, endpoint: settings.llmCustomBaseURL))
+    }
+
+    func showEditMenu(isRetry: Bool = false) {
+        guard !settings.paused, !editMenuOpen, !isRecording, !isPausedInFrontApp() else { return }
+        func notice(_ text: String) { pill.show(state: .notice(text)) }
+        guard settings.editEnabled else { return notice("Edit Selected Text is off") }
+        guard !isProcessing else { return notice("Still finishing the last one…") }
+        autocomplete.dismiss()
+        let target = AccessibilityBridge.captureFrontmostTarget()
+        guard let pid = target.pid, !AppContextResolver.isExcluded(bundleID: target.bundleID, userExcluded: settings.excludedBundleIDs) else {
+            return notice("Orra doesn’t read text in this app")
+        }
+        guard let selected = AccessibilityBridge.readSelectedText(expectedPID: pid),
+              selected.contains(where: { !$0.isWhitespace }) else {
+            guard isRetry else {
+                // Browsers build their accessibility tree only after the first request.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.showEditMenu(isRetry: true) }
+                return
+            }
+            return notice("Select some text first")
+        }
+        guard canEdit else {
+            return pill.show(state: .error(OrraError.commandModeRequiresLLM.localizedDescription))
+        }
+        guard selected.count <= DictationProcessor.maxSelection else {
+            return pill.show(state: .error(OrraError.selectionTooLong.localizedDescription))
+        }
+        let window = AccessibilityBridge.focusedWindow(of: pid)
+
+        let menu = NSMenu()
+        for (index, edit) in TextEdit.allCases.enumerated() {
+            let item = NSMenuItem(title: edit.title, action: #selector(EditMenuTarget.choose(_:)), keyEquivalent: "\(index + 1)")
+            item.keyEquivalentModifierMask = []
+            item.target = editMenuTarget
+            item.representedObject = edit
+            menu.addItem(item)
+        }
+        editMenuTarget.chosen = nil
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        let point = AccessibilityBridge.selectionEndRect(expectedPID: pid).map { NSPoint(x: $0.maxX, y: top - $0.maxY - 4) }
+        editMenuOpen = true
+        menu.popUp(positioning: nil, at: point ?? NSEvent.mouseLocation, in: nil)
+        editMenuOpen = false
+        if let edit = editMenuTarget.chosen {
+            run(edit, on: selected, target: target, window: window)
+        }
+    }
+
+    private func run(_ edit: TextEdit, on selected: String, target: TargetAppContext, window: AXElementBox?) {
+        isProcessing = true
+        activity = "Editing…"
+        lastError = nil
+        pill.show(state: .editing)
+        let currentSettings = settings
+        let keychain = self.keychain
+        let modelManager = self.modelManager
+        processingTask?.cancel()
+        processingGeneration &+= 1
+        let generation = processingGeneration
+
+        processingTask = Task { @MainActor [weak self] in
+            let result: Result<String, Error>
+            do {
+                guard let llm = try ProviderFactory.makeEditor(settings: currentSettings, secrets: keychain, modelManager: modelManager) else {
+                    throw OrraError.commandModeRequiresLLM
+                }
+                result = .success(try await DictationProcessor.edit(
+                    edit, selectedText: selected, appName: target.appName, llm: llm))
+            } catch {
+                result = .failure(error)
+            }
+            // Cancelling or pausing already reset the state for a newer generation.
+            guard let self, !Task.isCancelled, self.processingGeneration == generation else { return }
+            self.isProcessing = false
+            self.processingTask = nil
+            self.activity = nil
+            switch result {
+            case .failure(let error):
+                self.lastError = error.localizedDescription
+                self.pill.show(state: .error(error.localizedDescription))
+            case .success(selected):
+                self.pill.show(state: .notice("Nothing to change"))
+            case .success(let text):
+                let outcome = AccessibilityBridge.insertText(
+                    text, pressEnter: false, preserveClipboard: currentSettings.preserveClipboard,
+                    expectedTargetPID: target.pid, expectedBundleID: target.bundleID,
+                    expectedWindow: window, expectedSelection: selected)
+                if case .notInserted(let reason) = outcome {
+                    self.pill.show(state: .notice("\(reason) — Copy from History"))
+                } else {
+                    self.pill.hide()
+                }
+                self.record(HistoryEntry(rawText: edit.title, finalText: text, style: currentSettings.style,
+                                         durationSeconds: 0, wasCommandMode: true))
             }
         }
     }
@@ -897,6 +1118,7 @@ public final class AppController {
         let processor = self.processor
         let modelManager = self.modelManager
         let previousTask = self.streamingQueueTail
+        let targetWindow = AccessibilityBridge.focusedWindow(of: target.pid)
 
         let nextTask = Task { @MainActor [weak self] in
             if let previousTask {
@@ -938,7 +1160,8 @@ public final class AppController {
                         pressEnter: result.shouldPressEnter,
                         preserveClipboard: currentSettings.preserveClipboard,
                         expectedTargetPID: target.pid,
-                        expectedBundleID: target.bundleID
+                        expectedBundleID: target.bundleID,
+                        expectedWindow: targetWindow
                     )
                     if case .notInserted(let reason) = outcome {
                         self.streamingInsertionFailure = reason
@@ -1017,11 +1240,7 @@ public final class AppController {
                 durationSeconds: streamingTotalDuration,
                 wasCommandMode: false
             )
-            history.insert(entry, at: 0)
-            if history.count > SettingsStore.maxHistoryEntries {
-                history = Array(history.prefix(SettingsStore.maxHistoryEntries))
-            }
-            store.saveHistory(history)
+            record(entry)
         }
 
         if !isRecording {
@@ -1035,25 +1254,37 @@ public final class AppController {
 
     // MARK: - Stats
 
+    /// Menu edits have no recording, so they are not dictated words.
+    private var dictated: [HistoryEntry] { history.filter { $0.durationSeconds > 0 } }
+
     public var wordsThisWeek: Int {
         let weekAgo = Date().addingTimeInterval(-7 * 86_400)
-        return history
+        return dictated
             .filter { $0.timestamp >= weekAgo }
             .reduce(0) { $0 + $1.wordCount }
     }
 
     public var averageWPM: Int {
-        let totalWords = history.reduce(0) { $0 + $1.wordCount }
-        let totalSeconds = history.reduce(0.0) { $0 + $1.durationSeconds }
+        let totalWords = dictated.reduce(0) { $0 + $1.wordCount }
+        let totalSeconds = dictated.reduce(0.0) { $0 + $1.durationSeconds }
         guard totalSeconds > 1 else { return 0 }
         return Int((Double(totalWords) / totalSeconds) * 60.0)
     }
 
     public var estimatedMinutesSaved: Int {
-        let totalWords = history.reduce(0) { $0 + $1.wordCount }
+        let totalWords = dictated.reduce(0) { $0 + $1.wordCount }
         let typingMinutes = Double(totalWords) / 45.0
         let speakingMinutes = history.reduce(0.0) { $0 + $1.durationSeconds } / 60.0
         return max(0, Int((typingMinutes - speakingMinutes).rounded()))
+    }
+
+    /// With history off the entry stays in memory, so a dictation that could not be inserted can still be copied.
+    private func record(_ entry: HistoryEntry) {
+        var entry = entry
+        entry.sessionOnly = !settings.saveHistory
+        history.insert(entry, at: 0)
+        // The store applies the size limit to what it writes.
+        if settings.saveHistory { store.saveHistory(history) }
     }
 
     func deleteHistoryEntry(id: UUID) -> Bool {
@@ -1068,4 +1299,9 @@ public final class AppController {
             lastError = "Failed to clear history on disk."
         }
     }
+}
+
+private final class EditMenuTarget: NSObject {
+    var chosen: TextEdit?
+    @MainActor @objc func choose(_ sender: NSMenuItem) { chosen = sender.representedObject as? TextEdit }
 }

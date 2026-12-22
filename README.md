@@ -25,13 +25,13 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 - **Multi-Provider BYOK AI Cleanup & Command Mode (Stage 2):**
   - **Off** (instant deterministic local cleanup), **Orra Local Models**, **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints.
   - **Spoken-Number Normalization, Backtrack, Smart Lists, Voice Commands** (`new line`, `new paragraph`, trailing `press enter`), **Styles** (`Clean`, `Email`, `Chat`, `AI Prompt`, `Notes`, `Custom`, `Raw`), **Dictionary**, **Snippets**, and **Command Mode** (highlight text and say `"make it concise"`, or say `"Hey Orra, ..."`).
-- **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Cursor/Terminal → AI Prompt, Notes → Notes) with custom per-app overrides and opt-in bounded screen context for accurate name/term spelling.
+- **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Claude/ChatGPT/Cursor/Terminal → AI Prompt, browsers → Clean, Notes → Notes). Change any preset or add apps from Finder. Opt-in bounded screen context for accurate name/term spelling.
 
 ### Context-Aware Tab Autocomplete (Opt-In)
 - **Inline ghost text** appears at the caret with a small key hint. Orra floats the suggestion below the line if there is text to its right or too little room. Press Tab to accept one word, keep typing to consume matching text, or press Esc to dismiss it.
 - **Predict while typing** is on by default for managed Qwen 3.5 2B Base. Orra starts work locally as you type and checks the draft, field, selection and cursor again before displaying the remaining words. Turn it off in Autocomplete to wait for a pause.
 - **Local context** includes up to 14,000 characters before and 200 after the cursor, subject to a 4,096-token model window. With Screen Context enabled, Qwen Tab suggestions also use up to 900 characters of static text visible above the editor in the same window. This uses macOS Accessibility, takes no screenshots, and sends no conversation text to hosted autocomplete providers. The signed, authenticated loopback worker warms up during the model check and exits after ten idle minutes. The Mac spelling checker can repair an invalid suggested word ending without changing any text already typed.
-- **Visual Context** is off by default. Under **Autocomplete → Visual Context**, enable the toggle and grant Screen Recording permission to let Apple Vision read text above the editor. During eligible typing Orra captures only the focused window, reads it with on-device text recognition in about 70 ms, and reuses the result for three seconds. A suggestion never waits more than 150 ms for it; a late result serves the next keystroke. Up to 4,000 recognized characters go to local Qwen. Images are never saved or sent to a provider. Exclude apps containing sensitive text. If capture is unavailable, Orra uses Accessibility context when Screen Context is on, or just your draft and window metadata otherwise.
+- **Visual Context** is off by default. Under **Autocomplete → Visual Context**, enable the toggle and grant Screen Recording permission to let Apple Vision read text above the editor. During eligible typing Orra captures only the window you’re typing in, never other windows or the rest of the screen, reads it with on-device text recognition in about 70 ms, and reuses the result for three seconds. A suggestion never waits more than 150 ms for it; a late result serves the next keystroke. Up to 4,000 recognized characters go to local Qwen. Images are never saved or sent to a provider. Exclude apps containing sensitive text. If capture is unavailable, Orra uses Accessibility context when Screen Context is on, or just your draft and window metadata otherwise.
 - **Other providers** wait for the configured pause. Their prompt includes up to 500 characters before and 200 after the cursor, app and window context, and the chosen style. Only select a hosted provider if you want it to receive that data.
 - **Benchmarks (MacBook Air M5, 16 GB, on battery, managed Qwen 3.5 2B Base):**
 
@@ -57,7 +57,11 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 - **Keychain-Only Secrets:** All BYOK API keys stored in macOS Keychain (`SecItem`), scoped by origin for custom endpoints, never written to JSON or `UserDefaults`.
 - **AirPods HFP Protection:** Automatically prefers the Built-in Mac Mic (or wired USB mic) over Bluetooth default input so AirPods stay in crisp A2DP stereo output.
 - **Crash-Safe Audio Auto-Ducking:** Optional CoreAudio volume ducking during dictation that restores cleanly on stop/cancel/quit/crash without overwriting manual user volume changes.
-- **Clipboard privacy** — If Accessibility permission is missing, the target app changes, or Orra detects a secure field, the transcript stays in History. Choose **Copy** there to put it on the clipboard. Tab completion, autocorrect and Backspace undo never write to the clipboard. For dictation, Orra uses direct Accessibility insertion where supported. The ⌘V fallback temporarily writes text marked transient, auto-generated and concealed. By default Orra restores the previous clipboard unless it changed during the paste. Clipboard managers may ignore these markers.
+- **Edit Selected Text:** Select text in any app and press `⌃⌥E` to fix grammar, shorten it, or make it friendlier or more professional. Or hold the talk key and say the edit, such as “translate this to Spanish”. It uses your cleanup provider, or on-device Qwen 3.5 2B when cleanup is off. Orra replaces the text only if the same text is still selected, and never with a cut-off answer.
+- **Local Only:** One switch on Home or in the menu bar blocks every cloud provider for dictation, cleanup, commands and autocomplete. If your speech provider is in the cloud, dictation tells you before you speak; if only cleanup is, your words are inserted with offline formatting. Servers on this Mac still work, except Ollama's `cloud` models. Orra cannot tell if another local server forwards requests. Model downloads you start still use the network.
+- **Search settings:** Press `/` in the Settings window, type, and press Return to jump to a setting.
+- **Pause Orra:** Removes the keyboard listener and unloads the autocomplete model until you resume, including after a restart. From the menu bar, right-click the icon to pause for 5, 15 or 30 minutes, or until 6 AM tomorrow. You can also pause only in the app you’re using: no dictation, suggestions, corrections or edits there until the time is up.
+- **Clipboard privacy** — If Accessibility permission is missing, the target app changes, or Orra detects a secure field, the transcript stays in History (until you quit, if **Save history on this Mac** is off). Choose **Copy** there to put it on the clipboard. Tab completion, autocorrect and Backspace undo never write to the clipboard. For dictation, Orra uses direct Accessibility insertion where supported. The ⌘V fallback temporarily writes text marked transient, auto-generated and concealed. By default Orra restores the previous clipboard unless it changed during the paste. Clipboard managers may ignore these markers.
 - **Launch at Login:** Native `SMAppService.mainApp` toggle.
 
 ---
@@ -71,6 +75,10 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 | Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use |
 | Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use → Cleanup & commands |
 | Tab suggestions | Qwen 3.5 2B Base (Autocomplete) or any installed text model | Use for Autocomplete, then enable Autocomplete |
+
+**Your own models:** choose **Use a Model You Have…** to run a file another app already downloaded. Orra lists models it finds from Ollama, LM Studio, Hugging Face, llama.cpp and Spotlight, or you can pick any GGUF text model or whisper.cpp speech model. It reads the file in place and never changes or deletes it. Models in other formats, such as MLX or safetensors, don't work, and neither do files newer than Orra's engine supports.
+
+**Spoken languages:** choose one or more in Styles. Local Whisper detects the language and tries again with your languages if it hears another one. Apple Speech uses one at a time, OpenAI-style services detect when you choose several, and Parakeet always detects.
 
 **Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
 
@@ -117,14 +125,15 @@ swift test
 ./scripts/build-app.sh debug
 open dist/Orra.app
 
-# Build signed release DMG (set SIGNING_IDENTITY & NOTARY_PROFILE for Developer ID + notarization)
-APP_VERSION=1.0.0 ./scripts/release-dmg.sh
+# Build a release DMG and its .sha256. Ad-hoc signing is refused.
+# Without NOTARY_PROFILE (needs a Developer ID identity) the script warns that the DMG is not notarized.
+SIGNING_IDENTITY="Your Identity" APP_VERSION=1.0.0 ./scripts/release-dmg.sh
 
 # Optional live smoke test after packaging. Downloads about 1.56 GB into temporary storage.
 ORRA_LIVE_MODELS=1 swift test --filter engineSmoke
 ```
 
-**Release assets** — Upload the three individual binaries from `dist/engines-1.0.0/` alongside the DMG to the GitHub release tagged `v1.0.0` in `sarthak7gupta/orra`. Substitute the same version throughout for future releases. Keep the filenames and signed bytes unchanged. Until publication, run `dist/Orra.app` directly for local tests. A standalone DMG installation requires the published assets to install new engines.
+**Release assets** — Upload the individual binaries from `dist/engines-1.0.0/` alongside the DMG to the GitHub release tagged `v1.0.0` in `sarthak7gupta/orra`. Substitute the same version throughout for future releases. Keep the filenames and signed bytes unchanged. Until publication, run `dist/Orra.app` directly for local tests. A standalone DMG installation requires the published assets to install new engines.
 
 > **Developer tip:** Pass `SIGNING_IDENTITY="Your Local Dev Cert"` to `./scripts/build-app.sh` so macOS Accessibility & Input Monitoring permissions persist across local rebuilds.
 
