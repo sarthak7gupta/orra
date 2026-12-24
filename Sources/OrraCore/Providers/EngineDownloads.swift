@@ -34,6 +34,21 @@ struct EngineCatalog: Sendable {
 }
 
 extension LocalModelManager {
+    /// Quitting mid-install skips its cleanup and can leave gigabytes. Call at launch, before any install can start.
+    public func removeAbandonedDownloads() {
+        let engines = engineURL(named: "").standardizedFileURL
+        for folder in [modelsDirectory, engines] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                let id = if folder == engines { name }
+                    else if name.hasPrefix(".install-") { String(name.dropFirst(9)) }
+                    else if name.hasPrefix("."), name.hasSuffix(".part") { String(name.dropLast(5).suffix(36)) }
+                    else { "" }
+                guard UUID(uuidString: id) != nil else { continue }
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+        }
+    }
+
     func engineURL(_ model: ManagedModel) -> URL {
         engineURL(named: model.engine)
     }

@@ -115,6 +115,7 @@ public final class AppController {
         // Before any model check or dictation can create a new one.
         InferenceTempFiles.removeAbandoned()
         modelManager.terminateOrphanedServer()
+        modelManager.removeAbandonedDownloads()
         var loaded = store.loadSettings()
         loaded.endFinishedPauses()
         self.settings = loaded

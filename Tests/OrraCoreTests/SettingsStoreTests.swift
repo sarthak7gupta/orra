@@ -117,6 +117,24 @@ struct SettingsStoreTests {
         #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == Set(kept))
     }
 
+    @Test("Launch clears installs left by a crash and keeps models, engines and other files")
+    func abandonedDownloads() throws {
+        let dir = makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = UUID().uuidString
+        let kept = ["gemma/gemma.gguf", "ggml-base.en.bin", ".install-notes/a", ".notes.part", "\(id)/a", ".engines/llama-server"]
+        let abandoned = [".install-\(id)/encoder.int8.onnx", ".gemma-3-1b-it-Q4_K_M.\(id).part", ".engines/\(id)"]
+        for path in kept + abandoned {
+            let url = dir.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+        }
+        LocalModelManager(baseDirectory: dir).removeAbandonedDownloads()
+        for path in kept { #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(path).path), "\(path)") }
+        for path in abandoned { #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(path).path), "\(path)") }
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent(".install-\(id)").path))
+    }
+
     @Test("Cleanup set to the autocomplete model follows it, needs one model, and survives a restart")
     func sharedModel() throws {
         var settings = OrraSettings(llmProvider: .anthropic)
