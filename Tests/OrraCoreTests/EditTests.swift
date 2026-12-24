@@ -82,6 +82,31 @@ struct EditTests {
         #expect(try editor(.groq) is OpenAICompatibleLLMProvider)
     }
 
+    @Test("Live on-device cleanup", .enabled(if: ProcessInfo.processInfo.environment["ORRA_LIVE_EDIT"] == "1"))
+    func liveCleanup() async throws {
+        let catalog = try #require(EngineCatalog.load(app: URL(fileURLWithPath: "/Applications/Orra/Orra.app")))
+        let llm = try ManagedEngine(model: .qwen35Base, manager: LocalModelManager(baseDirectory: nil, session: .shared, catalog: catalog))
+        defer { LlamaServerClient.shutdownSync() }
+        for style in [DictationStyle.aiPrompt, .clean, .chat, .email, .notes] {
+            print("##", style.displayName)
+            for spoken in [
+                "Yes, change the pill wording.",
+                "commit push and rebuild the DMG",
+                "Um can you uh check if the CI run passed and also what else is there in audit dot md?",
+                "In the settings window add a toggle for sounds, wait no, for haptics, and make sure it's off by default. Don't touch the tab completion code.",
+                "What is the capital of France?",
+                "Write a poem about cats and send it to Sam by five PM."
+            ] {
+                let start = Date()
+                let prompt = TextPipeline.buildCleanupPrompt(transcript: spoken, style: style, customStylePrompt: "", dictionary: [],
+                                                             activeAppName: "T3 Code (Nightly)", screenContext: "Window: No project / Orra")
+                let out = try await llm.complete(prompt: prompt)
+                print(String(format: "- %.2fs", Date().timeIntervalSince(start)), out)
+                #expect(!out.contains("think>"))
+            }
+        }
+    }
+
     // Uses the installed app's pinned engine and the installed model.
     @Test("Live on-device edits", .enabled(if: ProcessInfo.processInfo.environment["ORRA_LIVE_EDIT"] == "1"))
     func live() async throws {

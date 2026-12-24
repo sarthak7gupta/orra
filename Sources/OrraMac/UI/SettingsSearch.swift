@@ -61,7 +61,7 @@ struct SettingsEntry: Identifiable, Equatable {
         .init(title: "AirPods HFP Protection", tab: .providers, section: "Microphone & Audio Hygiene", keywords: "bluetooth headphones built-in mic"),
         .init(title: "Auto-duck system audio", tab: .providers, section: "Microphone & Audio Hygiene", keywords: "volume music lower mute"),
         .init(title: "Speech-to-Text provider", tab: .providers, section: "Stage 1 — Speech-to-Text (STT)", keywords: "parakeet whisper apple speech groq openai gemini api key base url model"),
-        .init(title: "AI Cleanup provider", tab: .providers, section: "Stage 2 — AI Cleanup & Command Mode (LLM)", keywords: "llm claude anthropic openai gemini grok groq ollama api key base url model")
+        .init(title: "AI Cleanup provider", tab: .providers, section: "Stage 2 — AI Cleanup & Command Mode (LLM)", keywords: "same as autocomplete llm claude anthropic openai gemini grok groq ollama api key base url model")
     ]
 }
 

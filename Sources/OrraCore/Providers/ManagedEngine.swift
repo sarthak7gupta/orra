@@ -62,6 +62,10 @@ struct ManagedEngine: STTProvider, LLMProvider {
             return try await completeBaseInline(request, modelPath: modelPath)
         }
 
+        // The warm autocomplete server, with thinking off. The command-line engine reloads the model every time.
+        if model.isBaseCompletionModel {
+            return try await LocalEditor(manager: manager).complete(prompt: prompt)
+        }
         if model.isCustom {
             return try await LlamaServerClient.custom.chat(prompt, manager: manager, model: model)
         }
@@ -103,6 +107,7 @@ struct ManagedEngine: STTProvider, LLMProvider {
         var text = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 120)
         let marker = " [end of text]"
         if text.hasSuffix(marker) { text.removeLast(marker.count) }
+        text = try text.withoutThinking()
         guard !text.isEmpty else { throw OrraError.decodingError("The local model returned no text.") }
         return text
     }

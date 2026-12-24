@@ -446,6 +446,7 @@ public final class AppController {
                 settings.sttModel = STTProviderKind.appleSpeech.defaultModel
             }
             if settings.llmProvider == .managed && settings.llmModel == model.id {
+                settings.cleanupUsesAutocompleteModel = false
                 settings.llmProvider = .none
                 settings.llmModel = ""
             }
@@ -607,13 +608,13 @@ public final class AppController {
     }
 
     public func persistSettings() {
+        settings.syncCleanupModel()
         hotkeyMonitor.setTriggerKey(settings.triggerKey)
         if !settings.dictationEnabled && isRecording {
             cancelEverything()
         }
         autocomplete.dismiss()
-        if !settings.autocomplete.enabled || settings.autocomplete.provider != .managed
-            || settings.autocomplete.model != ManagedModel.qwen35Base.id {
+        if !settings.requiredModels.keys.contains(where: { $0.managed == .qwen35Base }) {
             Task { await LlamaServerClient.shared.shutdown() }
         }
         if !settings.requiredModels.keys.contains(where: { $0.managed?.isCustom == true && $0.managed?.isSpeech == false }) {
@@ -718,13 +719,33 @@ public final class AppController {
                 hotkeyMonitor.syncIdle()
                 return
             }
-            pill.show(state: .listening(handsFree: true, stopKeyLabel: settings.triggerKey.shortName))
+            showListeningPill(handsFree: true)
             activity = "Listening (Hands-Free)"
         case .stopAndTranscribe:
             stopAndTranscribe()
         case .cancelRecording:
             cancelEverything()
         }
+    }
+
+    private static func style(for target: TargetAppContext, _ settings: OrraSettings) -> DictationStyle {
+        AppContextResolver.resolveStyle(
+            defaultStyle: settings.style,
+            appAwareEnabled: settings.appAwareStylesEnabled,
+            customRules: settings.appStyleRules,
+            bundleID: target.bundleID,
+            appName: target.appName
+        )
+    }
+
+    private func showListeningPill(handsFree: Bool) {
+        let style = Self.style(for: recordingTarget, settings)
+        pill.show(state: .listening(
+            handsFree: handsFree,
+            stopKeyLabel: settings.triggerKey.shortName,
+            style: style.displayName,
+            needsProvider: style != .raw && !canCleanUp
+        ))
     }
 
     @discardableResult
@@ -805,7 +826,7 @@ public final class AppController {
             isRecording = true
             lastError = nil
             activity = handsFree ? "Listening (Hands-Free)" : "Listening"
-            pill.show(state: .listening(handsFree: handsFree, stopKeyLabel: settings.triggerKey.shortName))
+            showListeningPill(handsFree: handsFree)
             return true
         } catch {
             ducker.restore()
@@ -855,13 +876,7 @@ public final class AppController {
             bundleID: target.bundleID,
             userExcluded: currentSettings.excludedBundleIDs
         )
-        let effectiveStyle = AppContextResolver.resolveStyle(
-            defaultStyle: currentSettings.style,
-            appAwareEnabled: currentSettings.appAwareStylesEnabled,
-            customRules: currentSettings.appStyleRules,
-            bundleID: target.bundleID,
-            appName: target.appName
-        )
+        let effectiveStyle = Self.style(for: target, currentSettings)
 
         // Never inspect AX selection or screen context on excluded apps (e.g., 1Password, Keychain).
         let canUseCommandMode = !isExcludedApp
@@ -990,7 +1005,11 @@ public final class AppController {
 
     /// Whether any model could do an edit, without reading a key or loading anything.
     var canEdit: Bool {
-        modelManager.installed(.qwen35Base) || settings.llmProvider != .none
+        modelManager.installed(.qwen35Base) || canCleanUp
+    }
+
+    private var canCleanUp: Bool {
+        settings.llmProvider != .none
             && (!settings.localOnly || settings.llmProvider.staysOnMac(model: settings.llmModel, endpoint: settings.llmCustomBaseURL))
     }
 
@@ -1098,13 +1117,7 @@ public final class AppController {
             bundleID: target.bundleID,
             userExcluded: currentSettings.excludedBundleIDs
         )
-        let effectiveStyle = AppContextResolver.resolveStyle(
-            defaultStyle: currentSettings.style,
-            appAwareEnabled: currentSettings.appAwareStylesEnabled,
-            customRules: currentSettings.appStyleRules,
-            bundleID: target.bundleID,
-            appName: target.appName
-        )
+        let effectiveStyle = Self.style(for: target, currentSettings)
         let dictationContext = DictationContext(
             appName: target.appName,
             bundleID: target.bundleID,
@@ -1194,13 +1207,7 @@ public final class AppController {
     private func finalizeStreamingSession(tailChunk: AudioCaptureResult?) {
         let activeStreamGen = streamingGeneration
         let target = recordingTarget
-        let effectiveStyle = AppContextResolver.resolveStyle(
-            defaultStyle: settings.style,
-            appAwareEnabled: settings.appAwareStylesEnabled,
-            customRules: settings.appStyleRules,
-            bundleID: target.bundleID,
-            appName: target.appName
-        )
+        let effectiveStyle = Self.style(for: target, settings)
 
         if let tailChunk {
             isProcessing = true

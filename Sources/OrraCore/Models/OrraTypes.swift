@@ -305,6 +305,8 @@ public struct OrraSettings: Codable, Sendable, Equatable {
     public var llmProvider: LLMProviderKind
     public var llmModel: String
     public var llmCustomBaseURL: String
+    /// Keeps the three values above equal to autocomplete's, so one loaded model serves both.
+    public var cleanupUsesAutocompleteModel = false
 
     public var style: DictationStyle
     public var insertionMode: DictationInsertionMode
@@ -389,9 +391,17 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.snippets = snippets
     }
 
+    /// Call after any change to the models, before saving.
+    public mutating func syncCleanupModel() {
+        guard cleanupUsesAutocompleteModel else { return }
+        llmProvider = autocomplete.provider
+        llmModel = autocomplete.model
+        llmCustomBaseURL = autocomplete.customBaseURL
+    }
+
     private enum CodingKeys: String, CodingKey {
         case dictationEnabled, triggerKey, sttProvider, sttModel, sttCustomBaseURL
-        case llmProvider, llmModel, llmCustomBaseURL
+        case llmProvider, llmModel, llmCustomBaseURL, cleanupUsesAutocompleteModel
         case style, insertionMode, customStylePrompt, languages, wakePhrase
         case preserveClipboard, preferredMicUID
         case avoidBluetoothHFP, autoDuckAudio
@@ -423,6 +433,7 @@ public struct OrraSettings: Codable, Sendable, Equatable {
         self.llmProvider = rawLLM.flatMap(LLMProviderKind.init(rawValue:)) ?? defaults.llmProvider
         self.llmModel = try c.decodeIfPresent(String.self, forKey: .llmModel) ?? self.llmProvider.defaultModel
         self.llmCustomBaseURL = try c.decodeIfPresent(String.self, forKey: .llmCustomBaseURL) ?? defaults.llmCustomBaseURL
+        self.cleanupUsesAutocompleteModel = try c.decodeIfPresent(Bool.self, forKey: .cleanupUsesAutocompleteModel) ?? false
 
         let rawStyle = try c.decodeIfPresent(String.self, forKey: .style)
         self.style = rawStyle.flatMap(DictationStyle.init(rawValue:)) ?? defaults.style

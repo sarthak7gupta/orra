@@ -107,6 +107,20 @@ struct ProviderTests {
         }
     }
 
+    @Test("A model's thinking is never part of the answer")
+    func thinking() async throws {
+        let session = makeStubSession()
+        func answer(_ text: String) async throws -> String {
+            let body = try JSONSerialization.data(withJSONObject: ["choices": [["finish_reason": "stop", "message": ["content": text]]]])
+            StubURLProtocol.handler = { (HTTPURLResponse(url: $0.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body) }
+            return try await OpenAICompatibleLLMProvider(baseURL: "https://api.example.com/v1", apiKey: "k", model: "m", session: session)
+                .complete(prompt: PromptPair(system: "", user: "x"))
+        }
+        #expect(try await answer("<think>\nFirst, the user\n</think>\n\nYes.") == "Yes.")
+        #expect(try await answer("Explain the <think> tag.") == "Explain the <think> tag.")
+        await #expect(throws: OrraError.incompleteResponse) { _ = try await answer("<think>\nFirst, the user") }
+    }
+
     @Test("Local Only blocks every provider that leaves this Mac, for every feature")
     func localOnly() throws {
         let everyKey = Dictionary(

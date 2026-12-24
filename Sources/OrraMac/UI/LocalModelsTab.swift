@@ -243,6 +243,7 @@ struct LocalModelsTab: View {
             } else {
                 Menu("Use") {
                     Button("Cleanup & commands") {
+                        controller.settings.cleanupUsesAutocompleteModel = false
                         controller.settings.llmProvider = .managed
                         controller.settings.llmModel = model.id
                         controller.persistSettings()

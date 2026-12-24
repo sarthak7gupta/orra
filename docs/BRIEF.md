@@ -23,7 +23,7 @@ The Mac dictation market is split between **$12–15/mo cloud-only subscriptions
 ### Capture, Triggers & Floating Pill
 - **Hold to talk:** Event-driven `CGEventTap` (zero polling). `Fn / Globe` by default, plus any customizable key/modifier for external keyboards. Ignores chords (e.g., `Fn+Delete`).
 - **Hands-free lock:** Double-tap to lock recording, single tap to stop, `Esc` to cancel. Clean recovery across sleep/wake and screen lock.
-- **Floating waveform pill:** Non-activating `NSPanel` (`.nonactivatingPanel`, `.canJoinAllSpaces`, `.fullScreenAuxiliary`) with live RMS audio levels and subtle state indicators (Listening / Transcribing / Polishing / Error).
+- **Floating waveform pill:** Non-activating `NSPanel` (`.nonactivatingPanel`, `.canJoinAllSpaces`, `.fullScreenAuxiliary`) with live audio levels, the current style, the stop and cancel keys, and subtle state indicators (Listening / Transcribing / Polishing / Error).
 
 ### Decoupled Two-Stage Pipeline
 - **Stage 1 — Speech-to-Text (STT):**

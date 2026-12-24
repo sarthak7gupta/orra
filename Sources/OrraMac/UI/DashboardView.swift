@@ -219,11 +219,6 @@ private struct HomeTab: View {
             || !controller.inputMonitoringGranted
     }
 
-    private var completionModelName: String {
-        let id = controller.settings.autocomplete.model
-        return controller.settings.customModels.first { $0.id == id }?.name ?? id
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -369,7 +364,7 @@ private struct HomeTab: View {
                         FeatureToggle(
                             icon: "text.cursor", color: .purple, title: "Text Completion",
                             subtitle: controller.settings.autocomplete.enabled
-                                ? "Press \(controller.settings.autocomplete.acceptKey.displayName) to accept a word · \(completionModelName)"
+                                ? "Press \(controller.settings.autocomplete.acceptKey.displayName) to accept a word · \(controller.settings.autocompleteModelName)"
                                 : "Off. No suggestions while you type.",
                             isOn: Binding(
                                 get: { controller.settings.autocomplete.enabled },
@@ -1315,18 +1310,24 @@ private struct ProvidersMicTab: View {
             }
 
             SearchableSection("Stage 2 — AI Cleanup & Command Mode (LLM)") {
-                Picker("Provider", selection: $controller.settings.llmProvider) {
+                let sameModel = controller.settings.cleanupUsesAutocompleteModel
+                Picker("Provider", selection: cleanupProvider) {
+                    if controller.settings.autocomplete.enabled || sameModel {
+                        Text("Same as Autocomplete").tag(LLMProviderKind?.none)
+                        Divider()
+                    }
                     ForEach(LLMProviderKind.allCases) { kind in
-                        Text(kind.displayName).tag(kind)
+                        Text(kind.displayName).tag(Optional(kind))
                     }
                 }
-                .onChange(of: controller.settings.llmProvider) { _, newValue in
-                    controller.settings.llmModel = newValue.defaultModel
-                    controller.persistSettings()
-                    loadKeys()
-                }
 
-                if controller.settings.llmProvider != .none {
+                if sameModel {
+                    Text(controller.settings.autocomplete.provider == .managed
+                         ? "Uses \(controller.settings.autocompleteModelName) on this Mac. One loaded model does both jobs. Change it in Autocomplete."
+                         : "Uses \(controller.settings.autocomplete.provider.displayName) · \(controller.settings.autocompleteModelName). Change it in Autocomplete.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if controller.settings.llmProvider != .none {
                     if controller.settings.llmProvider == .managed {
                         LocalTextPicker(controller: controller, selection: $controller.settings.llmModel)
                     } else {
@@ -1369,6 +1370,21 @@ private struct ProvidersMicTab: View {
         .textFieldStyle(.roundedBorder)
         .onAppear {
             controller.refreshDevices()
+            loadKeys()
+        }
+    }
+
+    /// Nil means the same model as autocomplete.
+    private var cleanupProvider: Binding<LLMProviderKind?> {
+        Binding {
+            controller.settings.cleanupUsesAutocompleteModel ? nil : controller.settings.llmProvider
+        } set: { kind in
+            controller.settings.cleanupUsesAutocompleteModel = kind == nil
+            if let kind {
+                controller.settings.llmProvider = kind
+                controller.settings.llmModel = kind.defaultModel
+            }
+            controller.persistSettings()
             loadKeys()
         }
     }
@@ -1545,5 +1561,11 @@ private struct AutocorrectTab: View {
         .formStyle(.grouped)
         .textFieldStyle(.roundedBorder)
         .padding()
+    }
+}
+
+private extension OrraSettings {
+    var autocompleteModelName: String {
+        customModels.first { $0.id == autocomplete.model }?.name ?? autocomplete.model
     }
 }

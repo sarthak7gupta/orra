@@ -240,7 +240,7 @@ public struct OpenAICompatibleLLMProvider: LLMProvider {
         do {
             let decoded = try JSONDecoder().decode(ChatResponse.self, from: data)
             if decoded.choices.first?.finish_reason == "length" { throw OrraError.incompleteResponse }
-            let trimmed = decoded.choices.first?.message.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trimmed = try (decoded.choices.first?.message.content ?? "").withoutThinking()
             guard !trimmed.isEmpty else {
                 throw OrraError.decodingError("Empty completion response.")
             }
@@ -571,6 +571,16 @@ extension ProviderFactory {
     }
 }
 
+extension String {
+    /// Reasoning models can put their thinking before the answer. Without its end there is no answer.
+    func withoutThinking() throws -> String {
+        let text = trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("<think>") else { return text }
+        guard let end = text.range(of: "</think>") else { throw OrraError.incompleteResponse }
+        return text[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 public struct DictationProcessor: Sendable {
     public init() {}
 
@@ -713,7 +723,8 @@ public struct DictationProcessor: Sendable {
                 screenContext: safeScreenContext
             )
             // A cut-off cleanup would lose words. Insert the transcript as spoken instead.
-            do { processed = try await llm.complete(prompt: prompt) } catch OrraError.incompleteResponse {}
+            do { processed = try await llm.complete(prompt: prompt) }
+            catch OrraError.incompleteResponse {} catch OrraError.selectionTooLong {}
         }
 
         processed = TextPipeline.normalizeSpokenNumbers(processed)

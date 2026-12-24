@@ -20,7 +20,7 @@
 | Every build was linked as a macOS 14 app, so macOS turned Liquid Glass off | Medium | `scripts/build-app.sh` passes the real SDK and refuses a binary that records an old one | Binary reports SDK 27.3; every settings page checked in build 63 |
 | An edit could delete text: selections over 12,000 characters were cut, and cut-off provider replies were accepted | High | Longer selections are refused; replies stopped by the token limit are errors for cloud providers and on-device Qwen | `EditTests`, `cutOffReplies` |
 | GitHub had no secret scanning or branch rules | Medium | Secret scanning, push protection, and a rule against deleting or force-pushing `main` | Read back from the GitHub API |
-| No CI and no tests for the Mac target | Medium | `.github/workflows/ci.yml`, `OrraMacTests` | Workflow has not run yet |
+| No CI and no tests for the Mac target | Medium | `.github/workflows/ci.yml`, `OrraMacTests` | Both jobs passed on `f785c66` |
 
 ## Already in place
 

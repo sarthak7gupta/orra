@@ -16,14 +16,14 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 
 - **Hold-to-Talk & Hands-Free (`CGEventTap`):** Zero-polling global hotkey (`Fn / Globe`, `Right Option`, or `Right Command`). Hold to talk, press **`Ctrl + Fn`** (either order) for hands-free mode, tap `Fn` to stop, or `Esc` to cancel. Chord-safe (`Fn+Delete` never triggers recording) and sleep/screen-lock safe.
 - **Insertion Modes:** Choose **All at once** (polished on release) or **Sentence by sentence** (live VAD `SilenceChunker` streaming as you pause between sentences).
-- **Non-Activating Floating Pill (`NSPanel`):** Live RMS waveform pill floating cleanly over full-screen apps and Spaces without stealing focus.
+- **Non-Activating Floating Pill (`NSPanel`):** Live waveform, the writing style in use, and the stop and cancel keys, floating over full-screen apps and Spaces without stealing focus.
 - **Local-First Speech-to-Text (Stage 1):**
   - **Apple Speech (Strictly On-Device):** Zero-download offline recognition via `Speech.framework` (never silently falls back to Apple cloud servers).
   - **Parakeet TDT v3 (Offline):** Multilingual 0.6B INT8 model via sherpa-onnx.
   - **Local Whisper (Offline):** One-click GGML model manager (Tiny / Base / Small / Large v3 Turbo Q5) with atomic installation, SHA-256 verification, and `whisper-cli` integration.
   - **Cloud BYOK STT:** Groq Whisper, OpenAI, Google Gemini Audio, or custom OpenAI-compatible endpoints.
 - **Multi-Provider BYOK AI Cleanup & Command Mode (Stage 2):**
-  - **Off** (instant deterministic local cleanup), **Orra Local Models**, **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints.
+  - **Off** (instant deterministic local cleanup), **Orra Local Models**, **Ollama / LM Studio** (local), **Groq**, **OpenAI (GPT)**, **Anthropic (Claude)**, **Google (Gemini)**, **xAI (Grok)**, or custom OpenAI-compatible endpoints. **Same as Autocomplete** shares one loaded model between cleanup and Tab suggestions.
   - **Spoken-Number Normalization, Backtrack, Smart Lists, Voice Commands** (`new line`, `new paragraph`, trailing `press enter`), **Styles** (`Clean`, `Email`, `Chat`, `AI Prompt`, `Notes`, `Custom`, `Raw`), **Dictionary**, **Snippets**, and **Command Mode** (highlight text and say `"make it concise"`, or say `"Hey Orra, ..."`).
 - **App-Aware Styles & Opt-In Screen Context:** Auto-switches tone by frontmost app (Slack → Chat, Mail → Email, Claude/ChatGPT/Cursor/Terminal → AI Prompt, browsers → Clean, Notes → Notes). Change any preset or add apps from Finder. Opt-in bounded screen context for accurate name/term spelling.
 

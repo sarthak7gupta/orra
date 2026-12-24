@@ -117,6 +117,25 @@ struct SettingsStoreTests {
         #expect(try Set(FileManager.default.contentsOfDirectory(atPath: dir.path)) == Set(kept))
     }
 
+    @Test("Cleanup set to the autocomplete model follows it, needs one model, and survives a restart")
+    func sharedModel() throws {
+        var settings = OrraSettings(llmProvider: .anthropic)
+        settings.autocomplete = AutocompleteSettings(enabled: true, provider: .managed, model: ManagedModel.qwen35Base.id)
+        settings.syncCleanupModel()
+        #expect(settings.llmProvider == .anthropic)
+
+        settings.cleanupUsesAutocompleteModel = true
+        settings.syncCleanupModel()
+        #expect(settings.llmProvider == .managed && settings.llmModel == ManagedModel.qwen35Base.id)
+        #expect(settings.requiredModels.keys.filter { $0.managed?.isSpeech == false }.count == 1)
+
+        settings.autocomplete.provider = .customOpenAI
+        settings.autocomplete.customBaseURL = "http://localhost:1234/v1"
+        settings.syncCleanupModel()
+        #expect(settings.llmProvider == .customOpenAI && settings.llmCustomBaseURL == "http://localhost:1234/v1")
+        #expect(try JSONDecoder().decode(OrraSettings.self, from: JSONEncoder().encode(settings)) == settings)
+    }
+
     @Test("Deleting a search result preserves duplicates and unrelated entries after reopening")
     func deleteHistoryEntry() throws {
         let dir = makeTempDir()
