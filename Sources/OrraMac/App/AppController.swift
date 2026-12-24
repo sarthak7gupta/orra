@@ -967,7 +967,6 @@ public final class AppController {
                 let outcome = AccessibilityBridge.insertText(
                     result.finalText,
                     pressEnter: result.shouldPressEnter,
-                    preserveClipboard: currentSettings.preserveClipboard,
                     expectedTargetPID: target.pid,
                     expectedBundleID: target.bundleID,
                     expectedWindow: targetWindow,
@@ -1096,7 +1095,7 @@ public final class AppController {
                 self.pill.show(state: .notice("Nothing to change"))
             case .success(let text):
                 let outcome = AccessibilityBridge.insertText(
-                    text, pressEnter: false, preserveClipboard: currentSettings.preserveClipboard,
+                    text, pressEnter: false,
                     expectedTargetPID: target.pid, expectedBundleID: target.bundleID,
                     expectedWindow: window, expectedSelection: selected)
                 if case .notInserted(let reason) = outcome {
@@ -1167,13 +1166,11 @@ public final class AppController {
                         && !(cleaned.first.map { ".,!?;:".contains($0) } ?? false)
                     let toInsert = needsLeadingSpace ? (" " + cleaned) : cleaned
 
-                    await AccessibilityBridge.waitForPendingPaste()
                     guard !Task.isCancelled, self.streamingGeneration == activeStreamGen else { return }
                     let outcome = AccessibilityBridge.insertText(
                         toInsert,
                         pressEnter: result.shouldPressEnter,
-                        preserveClipboard: currentSettings.preserveClipboard,
-                        expectedTargetPID: target.pid,
+                            expectedTargetPID: target.pid,
                         expectedBundleID: target.bundleID,
                         expectedWindow: targetWindow
                     )

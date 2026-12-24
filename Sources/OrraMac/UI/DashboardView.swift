@@ -1193,7 +1193,7 @@ private struct ProvidersMicTab: View {
 
     var body: some View {
         Form {
-            SearchableSection("Hotkey, Launch & Clipboard") {
+            SearchableSection("Hotkey & Launch") {
                 Picker("Talk Key", selection: $controller.settings.triggerKey) {
                     ForEach(TalkTriggerKey.allCases) { key in
                         Text(key.displayName).tag(key)
@@ -1205,9 +1205,6 @@ private struct ProvidersMicTab: View {
                     get: { controller.launchAtLoginEnabled },
                     set: { controller.setLaunchAtLogin($0) }
                 ))
-
-                Toggle("Preserve clipboard contents after paste", isOn: $controller.settings.preserveClipboard)
-                    .onChange(of: controller.settings.preserveClipboard) { _, _ in controller.persistSettings() }
             }
 
             SearchableSection("Microphone & Audio Hygiene") {
