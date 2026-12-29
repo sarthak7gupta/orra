@@ -19,7 +19,8 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 - **Non-Activating Floating Pill (`NSPanel`):** Live waveform, the writing style in use, and the stop and cancel keys, floating over full-screen apps and Spaces without stealing focus.
 - **Local-First Speech-to-Text (Stage 1):**
   - **Apple Speech (Strictly On-Device):** Zero-download offline recognition via `Speech.framework` (never silently falls back to Apple cloud servers).
-  - **Parakeet TDT v3 (Offline):** Multilingual 0.6B INT8 model via sherpa-onnx.
+  - **Parakeet TDT v3 (Offline):** Multilingual 0.6B INT8 model (25 languages) via `sherpa-onnx-offline`.
+  - **TinyASR (Fast Offline):** Ultra-light 35 MB INT4 model (~96× realtime on Apple Silicon, ~177 MB peak RAM) with Silero VAD and built-in hotword/context biasing, via a separate standalone `tinyasr-cli` helper (GPL-3.0-or-later).
   - **Local Whisper (Offline):** One-click GGML model manager (Tiny / Base / Small / Large v3 Turbo Q5) with atomic installation, SHA-256 verification, and `whisper-cli` integration.
   - **Cloud BYOK STT:** Groq Whisper, OpenAI, Google Gemini Audio, or custom OpenAI-compatible endpoints.
 - **Multi-Provider BYOK AI Cleanup & Command Mode (Stage 2):**
@@ -61,7 +62,7 @@ Orra opens Settings on launch. New installations use Apple Speech on device with
 - **Local Only:** One switch on Home or in the menu bar blocks every cloud provider for dictation, cleanup, commands and autocomplete. If your speech provider is in the cloud, dictation tells you before you speak; if only cleanup is, your words are inserted with offline formatting. Servers on this Mac still work, except Ollama's `cloud` models. Orra cannot tell if another local server forwards requests. Model downloads you start still use the network.
 - **Search settings:** Press `/` in the Settings window, type, and press Return to jump to a setting.
 - **Pause Orra:** Removes the keyboard listener and unloads the autocomplete model until you resume, including after a restart. From the menu bar, right-click the icon to pause for 5, 15 or 30 minutes, or until 6 AM tomorrow. You can also pause only in the app you’re using: no dictation, suggestions, corrections or edits there until the time is up.
-- **Clipboard privacy** — If Accessibility permission is missing, the target app changes, or Orra detects a secure field, the transcript stays in History (until you quit, if **Save history on this Mac** is off). Choose **Copy** there to put it on the clipboard. Tab completion, autocorrect and Backspace undo never write to the clipboard. For dictation, Orra uses direct Accessibility insertion where supported. The ⌘V fallback temporarily writes text marked transient, auto-generated and concealed. By default Orra restores the previous clipboard unless it changed during the paste. Clipboard managers may ignore these markers.
+- **Clipboard privacy** — Dictation, Tab completion, autocorrect and Backspace undo **never touch the clipboard**. Orra uses direct Accessibility insertion where supported and types whole-character Unicode chunks (with `Shift+Return` for line breaks) in web and Electron apps, so your copied items and clipboard manager stay untouched. If Accessibility permission is missing, the target app changes, or Orra detects a secure field, the transcript stays in History (until you quit, if **Save history on this Mac** is off) where you can choose **Copy** explicitly.
 - **Launch at Login:** Native `SMAppService.mainApp` toggle.
 
 ---
@@ -72,17 +73,17 @@ Open **Local Models** in the dashboard and choose **Install**. The first install
 
 | Job | Available downloads | How to select |
 | --- | --- | --- |
-| Speech | Parakeet TDT v3, Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use |
+| Speech | Parakeet TDT v3, TinyASR (35 MB), Whisper Tiny/Base/Small English and Large v3 Turbo Q5 | Use |
 | Cleanup and commands | Gemma 3 1B, Qwen 2.5 0.5B, Llama 3.2 1B and Mistral 7B v0.3 (Q4_K_M) | Use → Cleanup & commands |
 | Tab suggestions | Qwen 3.5 2B Base (Autocomplete) or any installed text model | Use for Autocomplete, then enable Autocomplete |
 
 **Your own models:** choose **Use a Model You Have…** to run a file another app already downloaded. Orra lists models it finds from Ollama, LM Studio, Hugging Face, llama.cpp and Spotlight, or you can pick any GGUF text model or whisper.cpp speech model. It reads the file in place and never changes or deletes it. Models in other formats, such as MLX or safetensors, don't work, and neither do files newer than Orra's engine supports.
 
-**Spoken languages:** choose one or more in Styles. Local Whisper detects the language and tries again with your languages if it hears another one. Apple Speech uses one at a time, OpenAI-style services detect when you choose several, and Parakeet always detects.
+**Spoken languages:** choose one or more in Styles. Local Whisper detects the language and tries again with your languages if it hears another one. Apple Speech and TinyASR use one language at a time (TinyASR supports English, Russian and Ukrainian), OpenAI-style services detect when you choose several, and Parakeet always detects.
 
 **Update** checks the current revision of that exact variant on Hugging Face. Unchanged files require no new model download. Changed models are staged in full and verified before replacement, so keep space for a second copy. **Cancel** leaves the installed version in place. **Delete** asks for confirmation and removes the selected model under `~/Library/Application Support/Orra/Models/`. Deleting the last model using an engine removes that engine too. After upgrading from a build with bundled engines, choose **Install engine** for existing models. Deleting a selected speech model restores Apple Speech. Deleting a selected text model disables the features using it. External providers and their libraries are independent.
 
-Model cards link to the publishers and their terms. Local inference works offline after installation. Whisper and Parakeet use private temporary WAVs. Command-line text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends. Warm Qwen autocomplete sends the prompt to the local worker in memory.
+Model cards link to the publishers and their terms. Local inference works offline after installation. Whisper, Parakeet and TinyASR use private temporary WAVs (TinyASR also passes optional context biasing via a private temporary text file). Command-line text inference uses private temporary prompt files. Orra attempts to remove these files when the request ends. Warm Qwen autocomplete sends the prompt to the local worker in memory.
 
 ## Set up with an agent
 
@@ -115,7 +116,7 @@ Set up Orra on this Mac for me. Orra is a free, open source menu bar app for voi
 
 ## Build, Test & Package
 
-Packaging requires Xcode, CMake (or `uvx`) and network access on the first build. The build script verifies pinned engine downloads and caches build artifacts under `.build/engines`. Run the packaged app for local model management. Ad hoc builds use the matching engine files beside the app when available. Plain `swift build` builds the Swift targets only.
+Packaging requires Xcode, CMake (or `uvx`), Rust (`cargo`) and network access on the first build. The build script verifies pinned engine downloads and caches build artifacts under `.build/engines`. Run the packaged app for local model management. Ad hoc builds use the matching engine files beside the app when available. Plain `swift build` builds the Swift targets only.
 
 ```bash
 # Run the full unit test suite
@@ -152,7 +153,7 @@ orra/
 │   │   ├── Gesture/                    # Deterministic push-to-talk & double-tap state machine
 │   │   ├── Models/                     # Forward-compatible Codable settings & types
 │   │   ├── Pipeline/                   # Voice commands, single-pass Dictionary/Snippets, AppContextResolver
-│   │   ├── Providers/                  # Apple Speech, Local Whisper, Groq, OpenAI, Anthropic, Gemini, xAI, Ollama
+│   │   ├── Providers/                  # Apple Speech, Parakeet, TinyASR, Local Whisper, Groq, OpenAI, Anthropic, Gemini, xAI, Ollama
 │   │   ├── Security/                   # KeychainStore (SecItem)
 │   │   └── Storage/                    # Thread-safe SettingsStore + corrupt-JSON backup
 │   └── OrraMac/                        # Native macOS app
@@ -160,12 +161,12 @@ orra/
 │       ├── Audio/                      # AudioDuckingController (CoreAudio, crash-safe)
 │       ├── Autocomplete/               # AutocompleteCoordinator, GhostSuggestionController
 │       ├── Hotkey/                     # GlobalHotkeyMonitor (CGEventTap)
-│       ├── Insertion/                  # AccessibilityBridge (PID/CFEqual/AXSecureTextField + clipboard hygiene)
+│       ├── Insertion/                  # AccessibilityBridge (PID/CFEqual/AXSecureTextField + clipboard-free typing)
 │       ├── Overlay/                    # FloatingPillController (non-activating NSPanel)
 │       └── UI/                         # MenuBarExtra & SwiftUI Dashboard
-├── Tests/OrraCoreTests/                # 41+ Swift Testing unit tests across 7 suites
+├── Tests/                              # 100+ Swift Testing unit tests across OrraCore & OrraMac
 ├── Packaging/entitlements.mac.plist    # Hardened Runtime entitlements
-└── scripts/                            # build-app.sh & release-dmg.sh
+└── scripts/                            # build-app.sh, build-engines.sh, release-dmg.sh & tinyasr-cli
 ```
 
 ---

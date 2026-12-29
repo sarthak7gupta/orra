@@ -79,7 +79,7 @@
       </section>
     </section>
     <div class="specs wrap">
-      <span><b>3× faster</b> Speak at ~150 WPM</span><span><b>3 MB</b> Universal DMG</span>
+      <span><b>3× faster</b> Speak at ~150 WPM</span><span><b>4.6 MB</b> Universal DMG</span>
       <span><b>93 ms</b> Median Tab suggestion</span><span><b>$0</b> MIT open source</span>
     </div>
     <div class="wrap">
@@ -178,13 +178,13 @@
             </tr>
             <tr>
               <th scope="row">Footprint</th>
-              <td>3 MB installer, plus optional engines and models</td>
+              <td>4.6 MB installer, plus optional engines and models</td>
               <td>Browser or installed client</td>
               <td>Includes Chromium and Node.js</td>
             </tr>
             <tr>
               <th scope="row">Offline speech</th>
-              <td>Apple Speech, Parakeet or Whisper</td>
+              <td>Apple Speech, Parakeet, TinyASR (35 MB) or Whisper</td>
               <td>Only with a local mode</td>
               <td>Depends on the speech engine</td>
             </tr>
@@ -217,8 +217,9 @@
         <p>Choose where to process speech, edits and suggestions independently.</p>
       </div>
       <dl data-fade>
-        <dt>On device</dt><dd>Use Apple Speech or install Parakeet or Whisper in Local Models. Add Gemma, Qwen, Llama or Mistral for offline edits and suggestions.</dd>
+        <dt>On device</dt><dd>Use Apple Speech or install Parakeet, TinyASR (35 MB) or Whisper in Local Models. Add Gemma, Qwen, Llama or Mistral for offline edits and suggestions.</dd>
         <dt>Cloud services</dt><dd>Speech providers receive audio. Writing providers receive text and any context you enable. Bring your own keys for Groq, OpenAI or Gemini.</dd>
+        <dt>Zero clipboard clutter</dt><dd>Dictation, Tab completion, autocorrect and Backspace undo never write to your clipboard—even in web and Electron apps. Your copied items stay untouched.</dd>
         <dt>Text around your cursor</dt><dd>When you enable autocomplete, Orra reads nearby text. With the built-in Qwen model, that text never leaves your Mac. It skips terminals, IDEs and supported password managers.</dd>
         <dt>Local typing profile</dt><dd>Auto-correct learns your vocabulary, recurring typo habits and word pairs entirely on-device in a private 0600 file you can inspect or reset anytime.</dd>
       </dl>
@@ -250,7 +251,7 @@
             SEC 03
           </span>
           <h3>Audio handling</h3>
-          <p>Whisper and Parakeet use private temporary audio files. Local text models use temporary prompt files. Orra tries to delete them after each request.</p>
+          <p>Whisper, Parakeet and TinyASR use private temporary audio files. Local text models use temporary prompt files. Orra tries to delete them after each request.</p>
         </article>
         <article>
           <span class="kicker">
