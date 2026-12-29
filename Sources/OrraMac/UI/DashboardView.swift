@@ -104,12 +104,15 @@ struct DashboardView: View {
                 Text(tab.rawValue)
                 Spacer()
                 if tab == .home, !controller.setupIssues.isEmpty {
-                    Text("\(controller.setupIssues.count)")
+                    let count = controller.setupIssues.count
+                    let label = "\(count) setup \(count == 1 ? "step" : "steps") left"
+                    Text("\(count)")
                         .font(.caption.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black.opacity(0.85))
                         .frame(minWidth: 20, minHeight: 20)
                         .background(.orange, in: Circle())
-                        .accessibilityLabel("\(controller.setupIssues.count) setup steps left")
+                        .help(label)
+                        .accessibilityLabel(label)
                 }
             }
             .padding(.vertical, 2)
