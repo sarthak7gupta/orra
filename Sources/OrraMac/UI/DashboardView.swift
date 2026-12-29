@@ -180,8 +180,20 @@ struct DashboardView: View {
                     // The page has to be laid out before it can scroll.
                     try? await Task.sleep(for: .milliseconds(150))
                     guard !Task.isCancelled else { return }
-                    proxy.scrollTo(scrollTarget, anchor: .top)
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(scrollTarget, anchor: .top)
+                    }
                     self.scrollTarget = nil
+                }
+                .onChange(of: selectedTab, initial: true) { _, tab in
+                    guard tab == .home, scrollTarget == nil, !controller.setupIssues.isEmpty else { return }
+                    let permissionsMissing = controller.microphoneStatus != .authorized
+                        || (controller.settings.sttProvider == .appleSpeech && controller.speechRecognitionStatus != .authorized)
+                        || !controller.accessibilityGranted
+                        || !controller.inputMonitoringGranted
+                    if !permissionsMissing {
+                        scrollTarget = "Status"
+                    }
                 }
             }
         }
@@ -211,6 +223,7 @@ private struct SearchableBox<Content: View>: View {
 private struct HomeTab: View {
     @Bindable var controller: AppController
     @State private var scratch = ""
+    @State private var highlightPulse = false
     @FocusState private var scratchFocused: Bool
 
     private var key: String { controller.settings.triggerKey.shortName }
@@ -247,12 +260,15 @@ private struct HomeTab: View {
                 }
 
                 SearchableBox(permissionsMissing ? "Finish setup" : "Permissions", anchor: "Permissions") {
+                    let showHighlight = !controller.setupIssues.isEmpty
                     VStack(alignment: .leading, spacing: 0) {
                         PermissionRow(
                             icon: "mic.fill", color: .red,
                             title: "Microphone",
                             subtitle: "Hears your voice. Audio stays in memory.",
                             granted: controller.microphoneStatus == .authorized,
+                            highlighted: showHighlight && controller.microphoneStatus != .authorized,
+                            pulse: highlightPulse,
                             actionTitle: controller.microphoneStatus == .denied ? "Open Settings…" : "Turn On"
                         ) {
                             controller.requestMicrophoneAccess()
@@ -264,6 +280,8 @@ private struct HomeTab: View {
                                 title: "Speech Recognition",
                                 subtitle: "Turns speech into text on this Mac with Apple Speech.",
                                 granted: controller.speechRecognitionStatus == .authorized,
+                                highlighted: showHighlight && controller.speechRecognitionStatus != .authorized,
+                                pulse: highlightPulse,
                                 actionTitle: controller.speechRecognitionStatus == .notDetermined ? "Turn On" : "Open Settings…"
                             ) {
                                 controller.requestSpeechRecognitionAccess()
@@ -275,6 +293,8 @@ private struct HomeTab: View {
                             title: "Accessibility",
                             subtitle: "Types text at your cursor and reads text for suggestions.",
                             granted: controller.accessibilityGranted,
+                            highlighted: showHighlight && !controller.accessibilityGranted,
+                            pulse: highlightPulse,
                             actionTitle: "Open Settings…"
                         ) {
                             controller.promptAccessibilityAccess()
@@ -285,6 +305,8 @@ private struct HomeTab: View {
                             title: "Input Monitoring",
                             subtitle: "Listens for the \(controller.settings.triggerKey.displayName) key and Tab.",
                             granted: controller.inputMonitoringGranted,
+                            highlighted: showHighlight && !controller.inputMonitoringGranted,
+                            pulse: highlightPulse,
                             actionTitle: "Open Settings…"
                         ) {
                             controller.promptInputMonitoringAccess()
@@ -475,7 +497,21 @@ private struct HomeTab: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         ForEach(issues, id: \.self) { issue in
-                            Text(issue).font(.callout).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Circle().fill(.orange).frame(width: 7, height: 7)
+                                Text(issue).font(.callout).foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color.orange.opacity(highlightPulse ? 0.22 : 0.10))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(Color.orange.opacity(highlightPulse ? 0.55 : 0.30), lineWidth: 1)
+                            )
                         }
                         if issues.isEmpty, let latest = controller.history.first {
                             HStack(alignment: .top, spacing: 8) {
@@ -533,6 +569,14 @@ private struct HomeTab: View {
         .onAppear {
             controller.refreshPermissions()
             controller.startHotkeyMonitorIfPossible()
+        }
+        .task {
+            guard !controller.setupIssues.isEmpty else { return }
+            highlightPulse = true
+            try? await Task.sleep(for: .milliseconds(900))
+            withAnimation(.easeOut(duration: 0.5)) {
+                highlightPulse = false
+            }
         }
     }
 }
@@ -621,6 +665,8 @@ private struct PermissionRow: View {
     let title: String
     let subtitle: String
     let granted: Bool
+    var highlighted: Bool = false
+    var pulse: Bool = false
     let actionTitle: String
     let action: () -> Void
 
@@ -628,7 +674,12 @@ private struct PermissionRow: View {
         HStack(spacing: 12) {
             IconTile(systemName: icon, color: color, size: 30)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body.weight(.medium))
+                HStack(spacing: 6) {
+                    Text(title).font(.body.weight(.medium))
+                    if highlighted {
+                        Circle().fill(.orange).frame(width: 7, height: 7)
+                    }
+                }
                 Text(subtitle).font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
@@ -645,6 +696,16 @@ private struct PermissionRow: View {
             }
         }
         .padding(.vertical, 8)
+        .padding(.horizontal, highlighted ? 8 : 0)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(highlighted ? Color.orange.opacity(pulse ? 0.22 : 0.10) : .clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(highlighted ? Color.orange.opacity(pulse ? 0.55 : 0.30) : .clear, lineWidth: 1)
+        )
+        .padding(.vertical, highlighted ? 2 : 0)
     }
 }
 
