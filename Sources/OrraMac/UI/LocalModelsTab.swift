@@ -131,7 +131,12 @@ struct LocalModelsTab: View {
         let installed = controller.downloadedModels.contains(model)
         let ready = controller.modelManager.hasEngine(model)
         let settings = controller.settings
-        let speech = settings.sttProvider == (model == .parakeet ? .parakeet : .localWhisper)
+        let speechProvider: STTProviderKind = switch model {
+        case .parakeet: .parakeet
+        case .tinyasr: .tinyasr
+        default: .localWhisper
+        }
+        let speech = settings.sttProvider == speechProvider
             && settings.sttModel == model.id
         let cleanup = settings.llmProvider == .managed && settings.llmModel == model.id
         let completion = settings.autocomplete.provider == .managed && settings.autocomplete.model == model.id
@@ -177,7 +182,7 @@ struct LocalModelsTab: View {
                 Group {
                     if model.isSpeech {
                         Button("Use") {
-                            controller.settings.sttProvider = model == .parakeet ? .parakeet : .localWhisper
+                            controller.settings.sttProvider = speechProvider
                             controller.settings.sttModel = model.id
                             controller.persistSettings()
                         }

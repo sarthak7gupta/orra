@@ -442,6 +442,7 @@ public final class AppController {
             }
             try modelManager.remove(model)
             if settings.sttProvider == .parakeet && model == .parakeet ||
+                settings.sttProvider == .tinyasr && model == .tinyasr ||
                 settings.sttProvider == .localWhisper && settings.sttModel == model.id {
                 settings.sttProvider = .appleSpeech
                 settings.sttModel = STTProviderKind.appleSpeech.defaultModel

@@ -6,11 +6,11 @@ import os
 /// supplies a revision and content digests, never paths or executable code.
 public enum ManagedModel: Hashable, Identifiable, Sendable {
     case whisper(LocalWhisperModel)
-    case parakeet, qwen35Base, gemma, qwen, llama, mistral
+    case parakeet, tinyasr, qwen35Base, gemma, qwen, llama, mistral
     /// A file the user picked. Never downloaded, moved or deleted.
     case custom(path: String, speech: Bool)
 
-    public static let speech: [Self] = [.parakeet] + LocalWhisperModel.allCases.map(Self.whisper)
+    public static let speech: [Self] = [.parakeet, .tinyasr] + LocalWhisperModel.allCases.map(Self.whisper)
     public static let text: [Self] = [.qwen35Base, .gemma, .qwen, .llama, .mistral]
     public static let all = speech + text
 
@@ -40,6 +40,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper(let w): w.rawValue
         case .parakeet: "parakeet-tdt-0.6b-v3-int8"
+        case .tinyasr: "tinyasr-en-ru-uk"
         case .qwen35Base: "Qwen3.5-2B-Base.i1-Q4_K_M"
         case .gemma: "gemma-3-1b-it-Q4_K_M"
         case .qwen: "qwen2.5-0.5b-instruct-q4_k_m"
@@ -53,6 +54,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper(let w): w.displayName
         case .parakeet: "Parakeet TDT v3 · 25 languages · 672 MB"
+        case .tinyasr: "TinyASR · English/RU/UK · 35 MB"
         case .qwen35Base: "Qwen 3.5 2B Base (Autocomplete) · 1.27 GB"
         case .gemma: "Gemma 3 1B · 806 MB"
         case .qwen: "Qwen 2.5 0.5B · 491 MB"
@@ -66,6 +68,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper: "ggerganov/whisper.cpp"
         case .parakeet: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+        case .tinyasr: "TelegramMessenger/TinyASR"
         case .qwen35Base: "mradermacher/Qwen3.5-2B-Base-i1-GGUF"
         case .gemma: "ggml-org/gemma-3-1b-it-GGUF"
         case .qwen: "Qwen/Qwen2.5-0.5B-Instruct-GGUF"
@@ -78,6 +81,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
     var files: [String] {
         switch self {
         case .parakeet: ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
+        case .tinyasr: ["models/en-ru-uk.tzf.gz", "models/silero_vad.onnx.gz"]
         case .whisper, .custom: [id]
         default: [id + ".gguf"]
         }
@@ -90,6 +94,7 @@ public enum ManagedModel: Hashable, Identifiable, Sendable {
         switch self {
         case .whisper: "whisper-cli"
         case .parakeet: "sherpa-onnx-offline"
+        case .tinyasr: "tinyasr-cli"
         case .custom(_, let speech): speech ? "whisper-cli" : "llama-server"
         default: "llama-completion"
         }
@@ -152,7 +157,7 @@ extension LocalModelManager {
         case .whisper, .custom: return location(model)
         default: break
         }
-        return location(model).appendingPathComponent(name)
+        return location(model).appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent)
     }
 
     public func installed(_ model: ManagedModel) -> Bool {
@@ -173,8 +178,9 @@ extension LocalModelManager {
             if type == .typeRegular { return }
         } else if type == .typeDirectory {
             let names = try fm.contentsOfDirectory(atPath: target.path)
+            let expected = Set(model.files.map { URL(fileURLWithPath: $0).lastPathComponent })
             if try names.allSatisfy({ name in
-                guard model.files.contains(name) else { return false }
+                guard expected.contains(name) else { return false }
                 return try fm.attributesOfItem(atPath: target.appendingPathComponent(name).path)[.type] as? FileAttributeType == .typeRegular
             }) { return }
         }
@@ -271,7 +277,7 @@ extension LocalModelManager {
                   result.url?.scheme == "https", try asset.matches(temp) else {
                 throw OrraError.networkError("Could not verify \(asset.rfilename). Your previous installation is unchanged.")
             }
-            try fm.moveItem(at: temp, to: stage.appendingPathComponent(asset.rfilename))
+            try fm.moveItem(at: temp, to: stage.appendingPathComponent(URL(fileURLWithPath: asset.rfilename).lastPathComponent))
             done += asset.size
         }
         try Task.checkCancellation()

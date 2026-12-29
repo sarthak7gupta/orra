@@ -431,7 +431,7 @@ public struct GeminiLLMProvider: LLMProvider {
 public enum ProviderFactory {
     public static func apiKeyAccount(forSTT kind: STTProviderKind, customBaseURL: String = "") -> String {
         switch kind {
-        case .appleSpeech, .localWhisper, .parakeet: return ""
+        case .appleSpeech, .localWhisper, .parakeet, .tinyasr: return ""
         case .groq: return "api_key_groq"
         case .openAI: return "api_key_openai"
         case .gemini: return "api_key_gemini"
@@ -477,6 +477,8 @@ public enum ProviderFactory {
             return AppleSpeechSTTProvider()
         case .parakeet:
             return try ManagedEngine(model: .parakeet, manager: modelManager)
+        case .tinyasr:
+            return try ManagedEngine(model: .tinyasr, manager: modelManager)
         case .localWhisper:
             let managed = ManagedModel.speech(id: settings.sttModel) ?? .whisper(.baseEn)
             let path = modelManager.engineURL(managed).path

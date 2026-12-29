@@ -517,6 +517,83 @@ extension ProviderTests {
             _ = try ProviderFactory.makeSTT(settings: decoded, secrets: store, modelManager: manager)
         }
     }
+
+    @Test("TinyASR installs nested HF files flat, passes language and context to tinyasr-cli, and cleans up")
+    func tinyasrLifecycleAndTranscribe() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = Data("""
+        #!/bin/sh
+        model=""
+        vad=""
+        lang=""
+        ctx=""
+        for arg in "$@"; do
+          case "$arg" in
+            --model=*) model="${arg#--model=}" ;;
+            --vad=*) vad="${arg#--vad=}" ;;
+            --lang=*) lang="${arg#--lang=}" ;;
+            --context-file=*) ctx="$(cat "${arg#--context-file=}")" ;;
+          esac
+        done
+        [ -f "$model" ] && [ -f "$vad" ] || exit 1
+        printf '{"text":"%s:%s"}\n' "$lang" "$ctx"
+        """.utf8)
+        let scriptHash = SHA256.hash(data: script).map { String(format: "%02x", $0) }.joined()
+        let catalog = EngineCatalog(
+            files: ["tinyasr-cli": .init(sha256: scriptHash, size: Int64(script.count))],
+            source: URL(string: "https://github.com/example/releases/download/v1")!
+        )
+        let manager = LocalModelManager(baseDirectory: root, session: makeStubSession(), catalog: catalog)
+        let revision = String(repeating: "c", count: 40)
+        let asrData = Data(repeating: 3, count: 1_100_000)
+        let vadData = Data(repeating: 4, count: 1_050_000)
+        let asrHash = SHA256.hash(data: asrData).map { String(format: "%02x", $0) }.joined()
+        let vadHash = SHA256.hash(data: vadData).map { String(format: "%02x", $0) }.joined()
+        let metadata = Data("""
+        {"sha":"\(revision)","siblings":[
+          {"rfilename":"models/en-ru-uk.tzf.gz","size":\(asrData.count),"blobId":"a","lfs":{"sha256":"\(asrHash)"}},
+          {"rfilename":"models/silero_vad.onnx.gz","size":\(vadData.count),"blobId":"b","lfs":{"sha256":"\(vadHash)"}}
+        ]}
+        """.utf8)
+        StubURLProtocol.handler = { request in
+            let url = request.url!
+            if url.host == "github.com" {
+                #expect(url.lastPathComponent == "tinyasr-cli")
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, script)
+            }
+            if url.path.hasPrefix("/api/models/") {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, metadata)
+            }
+            if url.path.hasSuffix("/models/en-ru-uk.tzf.gz") {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, asrData)
+            }
+            if url.path.hasSuffix("/models/silero_vad.onnx.gz") {
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, vadData)
+            }
+            Issue.record("Unexpected URL: \(url)")
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let changed = try await manager.install(.tinyasr) { _ in }
+        #expect(changed && manager.installed(.tinyasr) && manager.hasEngine(.tinyasr))
+        let unchanged = try await manager.install(.tinyasr) { _ in }
+        #expect(!unchanged)
+        #expect(ModelProbe.speech(.tinyasr, ManagedModel.tinyasr.id, "", ["en"]).managed == .tinyasr)
+        #expect(STTProviderKind.tinyasr.isLocal)
+
+        let settings = OrraSettings(sttProvider: .tinyasr, sttModel: ManagedModel.tinyasr.id)
+        let provider = try ProviderFactory.makeSTT(settings: settings, secrets: InMemorySecretStore(secrets: [:]), modelManager: manager)
+        let text = try await provider.transcribe(
+            audio: AudioCaptureResult(samples: Array(repeating: 0, count: 1600)),
+            languages: ["ru-RU"],
+            hintPrompt: "Orra PostgreSQL"
+        )
+        #expect(text == "ru:Orra PostgreSQL")
+
+        try manager.remove(.tinyasr)
+        #expect(!manager.installed(.tinyasr) && !manager.hasEngine(.tinyasr))
+    }
 }
 
 extension ProviderTests {

@@ -789,6 +789,7 @@ private struct StylesTab: View {
         let several = controller.settings.languages.count > 1
         switch controller.settings.sttProvider {
         case .parakeet: return "Parakeet always detects the language itself, so this has no effect with it."
+        case .tinyasr: return several ? "TinyASR listens for one language at a time (English, Russian, or Ukrainian) and uses your first choice." : nil
         case .localWhisper where controller.settings.sttModel.contains(".en"): return "The selected Whisper model only understands English."
         case .localWhisper: return several ? "Whisper detects the language. If it hears one you didn’t choose, it tries again with yours." : nil
         case .appleSpeech:
@@ -1277,6 +1278,12 @@ private struct ProvidersMicTab: View {
                         Text("Parakeet TDT v3 · Automatic language detection")
                     } else {
                         Text("Install Parakeet in Local Models first.").foregroundStyle(.orange)
+                    }
+                } else if controller.settings.sttProvider == .tinyasr {
+                    if controller.downloadedModels.contains(.tinyasr) {
+                        Text("TinyASR · Fast offline · English, Russian & Ukrainian")
+                    } else {
+                        Text("Install TinyASR in Local Models first.").foregroundStyle(.orange)
                     }
                 } else {
                     TextField("Model", text: $controller.settings.sttModel)

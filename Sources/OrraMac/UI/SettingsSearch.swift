@@ -51,7 +51,7 @@ struct SettingsEntry: Identifiable, Equatable {
         .init(title: "Learned Profile", tab: .autocorrect, section: "Learned Profile (On This Mac)", keywords: "reset clear export"),
         .init(title: "Dictionary", tab: .dictionary, section: "Dictionary (Custom Spellings)", keywords: "words names replacement"),
         .init(title: "Snippets", tab: .dictionary, section: "Snippets (Voice Expansions)", keywords: "trigger shortcut expansion"),
-        .init(title: "Speech models", tab: .models, section: "Speech recognition", keywords: "parakeet whisper install download delete"),
+        .init(title: "Speech models", tab: .models, section: "Speech recognition", keywords: "parakeet tinyasr whisper install download delete"),
         .init(title: "Text models", tab: .models, section: "Text cleanup, commands and autocomplete", keywords: "qwen gemma llama mistral install download delete"),
         .init(title: "Your own models", tab: .models, section: "Your own models", keywords: "custom ollama lm studio gguf file"),
         .init(title: "Talk Key", tab: .providers, section: "Hotkey & Launch", keywords: "hotkey shortcut fn globe keyboard"),
@@ -59,7 +59,7 @@ struct SettingsEntry: Identifiable, Equatable {
         .init(title: "Input Device", tab: .providers, section: "Microphone & Audio Hygiene", keywords: "microphone mic"),
         .init(title: "AirPods HFP Protection", tab: .providers, section: "Microphone & Audio Hygiene", keywords: "bluetooth headphones built-in mic"),
         .init(title: "Auto-duck system audio", tab: .providers, section: "Microphone & Audio Hygiene", keywords: "volume music lower mute"),
-        .init(title: "Speech-to-Text provider", tab: .providers, section: "Stage 1 — Speech-to-Text (STT)", keywords: "parakeet whisper apple speech groq openai gemini api key base url model"),
+        .init(title: "Speech-to-Text provider", tab: .providers, section: "Stage 1 — Speech-to-Text (STT)", keywords: "parakeet tinyasr whisper apple speech groq openai gemini api key base url model"),
         .init(title: "AI Cleanup provider", tab: .providers, section: "Stage 2 — AI Cleanup & Command Mode (LLM)", keywords: "same as autocomplete llm claude anthropic openai gemini grok groq ollama api key base url model")
     ]
 }

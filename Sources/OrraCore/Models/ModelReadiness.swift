@@ -23,6 +23,7 @@ public enum ModelProbe: Hashable, Sendable {
         switch self {
         case let .speech(.localWhisper, id, _, _): ManagedModel.speech(id: id)
         case let .speech(.parakeet, id, _, _): id == ManagedModel.parakeet.id ? .parakeet : nil
+        case let .speech(.tinyasr, id, _, _): id == ManagedModel.tinyasr.id ? .tinyasr : nil
         case let .text(.managed, id, _): ManagedModel.text(id: id)
         default: nil
         }

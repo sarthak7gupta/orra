@@ -85,6 +85,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
     case appleSpeech
     case localWhisper
     case parakeet
+    case tinyasr
     case groq
     case openAI
     case gemini
@@ -96,6 +97,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         switch self {
         case .appleSpeech: return "Apple Speech (On-Device)"
         case .parakeet: return "Parakeet (Offline)"
+        case .tinyasr: return "TinyASR (Fast Offline)"
         case .localWhisper: return "Local Whisper (Offline)"
         case .groq: return "Groq Whisper"
         case .openAI: return "OpenAI"
@@ -106,7 +108,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var defaultBaseURL: String {
         switch self {
-        case .appleSpeech, .localWhisper, .parakeet: return ""
+        case .appleSpeech, .localWhisper, .parakeet, .tinyasr: return ""
         case .groq: return "https://api.groq.com/openai/v1"
         case .openAI: return "https://api.openai.com/v1"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
@@ -118,6 +120,7 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
         switch self {
         case .appleSpeech: return "on-device"
         case .parakeet: return ManagedModel.parakeet.id
+        case .tinyasr: return ManagedModel.tinyasr.id
         case .localWhisper: return LocalWhisperModel.baseEn.rawValue
         case .groq: return "whisper-large-v3-turbo"
         case .openAI: return "gpt-4o-mini-transcribe"
@@ -128,13 +131,13 @@ public enum STTProviderKind: String, CaseIterable, Codable, Sendable, Identifiab
 
     public var requiresAPIKey: Bool {
         switch self {
-        case .appleSpeech, .localWhisper, .parakeet, .customOpenAI: return false
+        case .appleSpeech, .localWhisper, .parakeet, .tinyasr, .customOpenAI: return false
         case .groq, .openAI, .gemini: return true
         }
     }
 
     public var isLocal: Bool {
-        self == .appleSpeech || self == .localWhisper || self == .parakeet
+        self == .appleSpeech || self == .localWhisper || self == .parakeet || self == .tinyasr
     }
 
     public func staysOnMac(model: String, endpoint: String) -> Bool {

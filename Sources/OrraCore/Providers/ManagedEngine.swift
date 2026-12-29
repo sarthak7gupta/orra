@@ -27,15 +27,40 @@ struct ManagedEngine: STTProvider, LLMProvider {
     }
 
     func transcribe(audio: AudioCaptureResult, languages: [String], hintPrompt: String?) async throws -> String {
-        guard model == .parakeet else { throw OrraError.localModelMissing("Parakeet") }
         let wav = try Self.temporaryFile(audio.wavData, extension: "wav")
         defer { try? FileManager.default.removeItem(at: wav) }
-        let args = ["--tokens=\(directory.path)/tokens.txt", "--model-type=nemo_transducer",
-                    "--encoder=\(directory.path)/encoder.int8.onnx", "--decoder=\(directory.path)/decoder.int8.onnx",
-                    "--joiner=\(directory.path)/joiner.int8.onnx", "--num-threads=4", wav.path]
-        let json = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 120)
         struct Result: Decodable { let text: String }
-        return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch model {
+        case .parakeet:
+            let args = ["--tokens=\(directory.path)/tokens.txt", "--model-type=nemo_transducer",
+                        "--encoder=\(directory.path)/encoder.int8.onnx", "--decoder=\(directory.path)/decoder.int8.onnx",
+                        "--joiner=\(directory.path)/joiner.int8.onnx", "--num-threads=4", wav.path]
+            let json = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 120)
+            return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        case .tinyasr:
+            let lang = languages.first?
+                .split(whereSeparator: { $0 == "-" || $0 == "_" })
+                .first
+                .map { String($0).lowercased() } ?? "en"
+            var args = [
+                "--model=\(directory.path)/en-ru-uk.tzf.gz",
+                "--vad=\(directory.path)/silero_vad.onnx.gz",
+                "--lang=\(lang.isEmpty ? "en" : lang)",
+                "--threads=4"
+            ]
+            var contextFile: URL?
+            if let hint = hintPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !hint.isEmpty {
+                let file = try Self.temporaryFile(Data(hint.utf8), extension: "txt")
+                contextFile = file
+                args.append("--context-file=\(file.path)")
+            }
+            defer { if let contextFile { try? FileManager.default.removeItem(at: contextFile) } }
+            args.append(wav.path)
+            let json = try await runLocalEngine(manager.verifiedEngine(model).path, args, timeout: 120)
+            return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        default:
+            throw OrraError.localModelMissing(model.title)
+        }
     }
 
     func complete(prompt: PromptPair) async throws -> String {

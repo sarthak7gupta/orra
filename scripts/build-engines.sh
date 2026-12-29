@@ -52,3 +52,31 @@ fetch bin/sherpa-onnx-LICENSE cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb
     https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v2.0.4/LICENSE
 fetch bin/onnxruntime-LICENSE 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c \
     https://raw.githubusercontent.com/microsoft/onnxruntime/v1.24.4/LICENSE
+
+# Build standalone tinyasr-cli (GPL-3.0-or-later) from pinned commit, sparse checkout without model weights.
+tinyasr_commit=8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
+if [[ ! -f tinyasr-src/Cargo.toml ]] || [[ "$(git -C tinyasr-src rev-parse HEAD 2>/dev/null)" != "$tinyasr_commit" ]]; then
+    rm -rf tinyasr-src.tmp tinyasr-src
+    git clone --depth 1 --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr.git tinyasr-src.tmp
+    git -C tinyasr-src.tmp fetch --depth 1 --filter=blob:none origin "$tinyasr_commit"
+    git -C tinyasr-src.tmp sparse-checkout set --no-cone Cargo.toml LICENSE LICENSE-EXCEPTION.md README.md src/ include/
+    git -C tinyasr-src.tmp checkout --detach "$tinyasr_commit"
+    [[ "$(git -C tinyasr-src.tmp rev-parse HEAD)" == "$tinyasr_commit" ]]
+    mv tinyasr-src.tmp tinyasr-src
+fi
+tinyasr_inputs=()
+for arch in $ARCHS; do
+    case "$arch" in
+        arm64) rust_target=aarch64-apple-darwin ;;
+        x86_64) rust_target=x86_64-apple-darwin ;;
+        *) echo "Unsupported arch: $arch" >&2; exit 1 ;;
+    esac
+    MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release \
+        --manifest-path ../../scripts/tinyasr-cli/Cargo.toml \
+        --target-dir tinyasr-target \
+        --target "$rust_target"
+    tinyasr_inputs+=("tinyasr-target/$rust_target/release/tinyasr-cli")
+done
+lipo -create "${tinyasr_inputs[@]}" -output bin/tinyasr-cli
+cp tinyasr-src/LICENSE bin/tinyasr-LICENSE
+cp tinyasr-src/LICENSE-EXCEPTION.md bin/tinyasr-LICENSE-EXCEPTION

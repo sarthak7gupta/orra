@@ -18,13 +18,13 @@ func engineSmoke() async throws {
     // This fixture is 24 kHz mono PCM. Match Orra's 16 kHz capture format.
     let pcm = sample.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
     let audio = AudioCaptureResult(samples: (0..<(pcm.count * 2 / 3)).map { pcm[$0 * 3 / 2] })
-    for model in [ManagedModel.parakeet, .gemma, .whisper(.tinyEn)] {
+    for model in [ManagedModel.parakeet, .tinyasr, .gemma, .whisper(.tinyEn)] {
         #expect(!manager.hasEngine(model))
         let changed = try await manager.install(model) { _ in }
         #expect(changed && manager.installed(model))
         let helper = try manager.verifiedEngine(model)
         let probe: ModelProbe = model == .gemma ? .text(.managed, model.id, "") :
-            .speech(model == .parakeet ? .parakeet : .localWhisper, model.id, "", ["en"])
+            .speech(model == .parakeet ? .parakeet : (model == .tinyasr ? .tinyasr : .localWhisper), model.id, "", ["en"])
         try await probe.run(localOnly: true, secrets: KeychainStore(), manager: manager)
         let repeated = try await manager.install(model) { _ in }
         #expect(!repeated)
@@ -34,7 +34,7 @@ func engineSmoke() async throws {
             #expect(text.lowercased().contains("blue") && !text.contains("[end of text]"))
         } else {
             let engine: STTProvider
-            if model == .parakeet {
+            if model == .parakeet || model == .tinyasr {
                 engine = try ManagedEngine(model: model, manager: manager)
             } else {
                 engine = try LocalWhisperSTTProvider(modelURL: manager.location(model), executablePath: helper.path)
